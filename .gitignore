@@ -19,11 +19,11 @@ target
 **/mutants.out*/
 
 # makepkg build output (arch/PKGBUILD)
-arch/pkg/
-arch/src/
-arch/*.pkg.tar.*
-arch/*.tar.gz
-arch/*.log
+/arch/pkg/
+/arch/src/
+/arch/*.pkg.tar.*
+/arch/*.tar.gz
+/arch/*.log
 
 # RustRover
 #  JetBrains specific template is maintained in a separate JetBrains.gitignore that can
