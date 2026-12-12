@@ -10,7 +10,7 @@ depends=('glibc' 'libgcc' 'systemd' 'dbus')
 options=('!strip' '!debug')
 _archive="wsmr-v$pkgver-linux-x86_64"
 source=("$url/releases/download/v$pkgver/$_archive.tar.gz")
-sha256sums=('510dbf1575f5e598d4cf7ac8d40df849e686bc19f15dcb11e28d7a871151298a')
+sha256sums=('35076a67762433feadb7ca5cc0b802a40c2bad52d6b0a4d8911048c4b661c71c')
 
 package() {
     cd "$srcdir/$_archive"

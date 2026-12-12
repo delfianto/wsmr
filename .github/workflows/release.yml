@@ -21,9 +21,10 @@ jobs:
         include:
           # glibc — normal desktop distros
           - target: x86_64-unknown-linux-gnu
-          - target: aarch64-unknown-linux-gnu
-            apt: gcc-aarch64-linux-gnu
-            linker: aarch64-linux-gnu-gcc
+          # x86_64-v4 build for CachyOS-style AVX-512 machines
+          - target: x86_64-unknown-linux-gnu
+            suffix: x86_64-v4
+            rustflags: -C target-cpu=x86-64-v4
           # musl — fully static, drop-anywhere (pure-Rust crate, so this Just Works)
           - target: x86_64-unknown-linux-musl
             apt: musl-tools
@@ -40,12 +41,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ${{ matrix.apt }}
       - name: Build
         env:
-          # only consulted for the aarch64 target; empty for the others
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: ${{ matrix.linker }}
+          RUSTFLAGS: ${{ matrix.rustflags }}
         run: cargo build --locked --release --target ${{ matrix.target }}
       - name: Package
         run: |
-          dist="wsmr-${{ github.ref_name }}-${{ matrix.target }}"
+          suffix="${{ matrix.suffix || matrix.target }}"
+          dist="wsmr-${{ github.ref_name }}-${suffix}"
           mkdir -p "$dist"
           cp "target/${{ matrix.target }}/release/wsmr" "$dist/"
           cp README.md LICENSE THIRD-PARTY-LICENSES "$dist/"

@@ -13,6 +13,6 @@ pkgbase = wsmr
 	options = !strip
 	options = !debug
 	source = https://github.com/delfianto/wsmr/releases/download/v0.2.2/wsmr-v0.2.2-linux-x86_64.tar.gz
-	sha256sums = 510dbf1575f5e598d4cf7ac8d40df849e686bc19f15dcb11e28d7a871151298a
+	sha256sums = 35076a67762433feadb7ca5cc0b802a40c2bad52d6b0a4d8911048c4b661c71c
 
 pkgname = wsmr
