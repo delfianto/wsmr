@@ -5,6 +5,7 @@ pkgdesc='Systemd-managed Wayland session manager'
 arch=('x86_64')
 url='https://github.com/delfianto/wsmr'
 license=('MIT')
+groups=('tc')
 depends=('glibc' 'libgcc' 'systemd' 'dbus')
 options=('!strip' '!debug')
 _archive="wsmr-v$pkgver-linux-x86_64"
