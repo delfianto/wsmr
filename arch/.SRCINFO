@@ -6,13 +6,14 @@ pkgbase = wsmr
 	arch = x86_64
 	groups = tc
 	license = MIT
+	makedepends = cargo
 	depends = glibc
 	depends = libgcc
 	depends = systemd
 	depends = dbus
 	options = !strip
 	options = !debug
-	source = https://github.com/delfianto/wsmr/releases/download/v0.2.2/wsmr-v0.2.2-linux-x86_64.tar.gz
-	sha256sums = 35076a67762433feadb7ca5cc0b802a40c2bad52d6b0a4d8911048c4b661c71c
+	source = https://github.com/delfianto/wsmr/releases/download/v0.2.2/wsmr-0.2.2.tar.gz
+	sha256sums = 7e24776ac8d2731a07b9fdb7846649e4b88343e87beea1432fd009e290c49145
 
 pkgname = wsmr

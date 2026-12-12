@@ -7,19 +7,24 @@ url='https://github.com/delfianto/wsmr'
 license=('MIT')
 groups=('tc')
 depends=('glibc' 'libgcc' 'systemd' 'dbus')
+makedepends=('cargo')
 options=('!strip' '!debug')
-_archive="wsmr-v$pkgver-linux-x86_64"
-source=("$url/releases/download/v$pkgver/$_archive.tar.gz")
-sha256sums=('35076a67762433feadb7ca5cc0b802a40c2bad52d6b0a4d8911048c4b661c71c')
+source=("$url/releases/download/v$pkgver/$pkgname-$pkgver.tar.gz")
+sha256sums=('7e24776ac8d2731a07b9fdb7846649e4b88343e87beea1432fd009e290c49145')
+
+build() {
+    cd "$srcdir/$pkgname-$pkgver"
+    cargo build --release --locked
+}
 
 package() {
-    cd "$srcdir/$_archive"
-    install -Dm0755 wsmr "$pkgdir/usr/bin/wsmr"
+    cd "$srcdir/$pkgname-$pkgver"
+    install -Dm0755 target/release/wsmr "$pkgdir/usr/bin/wsmr"
     install -Dm0644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
     local docdir="$pkgdir/usr/share/doc/$pkgname"
     install -Dm0644 THIRD-PARTY-LICENSES "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-LICENSES"
     install -Dm0644 README.md "$docdir/README.md"
     install -dm0755 "$docdir"
-    cp -a docs arch "$docdir/"
-    install -Dm0644 hyprland-wsmr.desktop "$pkgdir/usr/share/wayland-sessions/hyprland-wsmr.desktop"
+    cp -a docs "$docdir/"
+    install -Dm0644 arch/session/hyprland-wsmr.desktop "$pkgdir/usr/share/wayland-sessions/hyprland-wsmr.desktop"
 }
