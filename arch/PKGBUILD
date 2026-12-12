@@ -10,7 +10,7 @@ depends=('glibc' 'libgcc' 'systemd' 'dbus')
 makedepends=('cargo')
 options=('!strip' '!debug')
 source=("$url/releases/download/v$pkgver/$pkgname-$pkgver.tar.gz")
-sha256sums=('7e24776ac8d2731a07b9fdb7846649e4b88343e87beea1432fd009e290c49145')
+sha256sums=('9ce321c141a2350364b71b45c63e352006343720257c780ccefca126df376cc8')
 
 build() {
     cd "$srcdir/$pkgname-$pkgver"
