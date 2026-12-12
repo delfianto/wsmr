@@ -43,7 +43,7 @@ Requirements:
 - Linux with systemd, logind, and a working systemd user manager;
 - a D-Bus user session;
 - a Wayland compositor; and
-- Rust 1.100.0 or newer to build from source.
+- Rust 1.100.1 or newer to build from source.
 
 Build a portable release binary:
 

@@ -88,7 +88,7 @@ global, and mutation is unsafe in Rust 2024.
 
 ## Rust conventions
 
-- Edition 2024; rustc 1.100.0 or newer, as declared in `Cargo.toml`.
+- Edition 2024; rustc 1.100.1 or newer, as declared in `Cargo.toml`.
 - Use `Result` for fallible work.
 - Use the typed library `Error` from `src/error.rs`; use `anyhow` at the binary
   boundary.

@@ -2,7 +2,7 @@
 name = "wsmr"
 version = "0.2.1"
 edition = "2024"
-rust-version = "1.100.0"
+rust-version = "1.100.1"
 license = "MIT"
 
 [dependencies]
