@@ -31,7 +31,7 @@ and install it with `sudo pacman -U ./<package-file>`, or build the package
 from the checksum-verified release archive with `makepkg -si`:
 
 ```sh
-git clone --branch v0.2.1 https://github.com/delfianto/wsmr.git
+git clone --branch v0.2.1.tc https://github.com/delfianto/wsmr.git
 cd wsmr/arch
 makepkg -si
 ```

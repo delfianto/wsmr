@@ -1,5 +1,5 @@
 pkgname=wsmr
-pkgver=0.2.1
+pkgver=0.2.1.tc
 pkgrel=1
 pkgdesc='Systemd-managed Wayland session manager'
 arch=('x86_64')
