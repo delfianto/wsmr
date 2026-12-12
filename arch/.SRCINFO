@@ -1,6 +1,6 @@
 pkgbase = wsmr
 	pkgdesc = Systemd-managed Wayland session manager
-	pkgver = 0.2.1.tc
+	pkgver = 0.2.2
 	pkgrel = 1
 	url = https://github.com/delfianto/wsmr
 	arch = x86_64
@@ -12,7 +12,7 @@ pkgbase = wsmr
 	depends = dbus
 	options = !strip
 	options = !debug
-	source = https://github.com/delfianto/wsmr/releases/download/v0.2.1.tc/wsmr-v0.2.1.tc-linux-x86_64.tar.gz
+	source = https://github.com/delfianto/wsmr/releases/download/v0.2.2/wsmr-v0.2.2-linux-x86_64.tar.gz
 	sha256sums = 510dbf1575f5e598d4cf7ac8d40df849e686bc19f15dcb11e28d7a871151298a
 
 pkgname = wsmr
