@@ -22,3 +22,12 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[profile.fast]
+inherits = "release"
+opt-level = 2
+lto = "off"
+codegen-units = 16
+incremental = true
+debug = 0
+strip = "none"
