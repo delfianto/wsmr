@@ -49,5 +49,6 @@ The relevant renderers are `preloader_dropin` and `service_dropin` in
 ## Compatibility check
 
 `tests/uwsm_unit_compat.rs` compares the static graph against units taken from
-an actual uwsm 0.26.7 installation. Per-compositor drop-ins are wsmr-generated
+an actual uwsm 0.28.0 installation (including `app-.scope.d/50-uwsm.conf` and
+`app-.service.d/50-uwsm.conf`). Per-compositor drop-ins are wsmr-generated
 and are not part of that byte-for-byte comparison.

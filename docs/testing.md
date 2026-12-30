@@ -16,7 +16,7 @@ tests: 229 library tests, 18 binary tests, and one uwsm unit-compatibility
 test. Use the command output, not this count, as the long-term source of truth.
 
 The compatibility test compares generated static units with files captured
-from an actual uwsm 0.26.7 installation.
+from an actual uwsm 0.28.0 installation.
 
 ## Tier A: reproducible Linux build
 

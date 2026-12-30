@@ -24,7 +24,7 @@ Common options:
 | `-F`, `--hardcode` | Put the compositor's resolved absolute path in the generated unit. |
 | `-U run\|home` | Write units to the runtime or user-configuration systemd directory. |
 | `-t`, `--no-tweaks` | Disable the standard tweak drop-ins. |
-| `-g SECONDS` | Warn if the system has not reached `graphical.target`. |
+| `-g SECONDS` | Warn if the system has not reached `graphical.target` (use `-g -1` for display-manager entries). |
 | `-G SECONDS` | Abort instead of warning. |
 
 Use `wsmr start --help` for metadata options and exact defaults.
@@ -41,14 +41,13 @@ Without options, `stop` stops the active compositor unit and lets the systemd
 dependency graph perform cleanup.
 
 `--remove` also removes generated drop-ins that wsmr can prove it owns. An
-optional comma-separated filter limits removal to compositor IDs or `tweaks`.
-The upstream `generic` mark is accepted for compatibility, but wsmr has no
-removable files with that mark.
+optional comma-separated filter limits removal to compositor IDs, `tweaks`, or
+`generic` (used for `50_timeout.conf` drop-ins).
 
 ## `finalize`
 
 ```sh
-wsmr finalize [VAR ...]
+wsmr finalize [VAR | VAR=VALUE ...]
 ```
 
 This command is for compositor startup hooks. It exports `WAYLAND_DISPLAY`,
@@ -86,11 +85,14 @@ Slice shortcuts:
 
 | Value | Slice |
 |---|---|
+| `none` | omit `--slice=` |
 | `a` | `app-graphical.slice` |
 | `b` | `background-graphical.slice` |
 | `s` | `session-graphical.slice` |
 | `name.slice` | the named custom slice |
 
+Use `-x`/`--no-desktop` (or `UWSM_INSERT_XSD=false`) to omit the desktop name
+from generated unit names, and `-X`/`--with-desktop` to force including it.
 Use `--type service` for a managed service. `--terminal` resolves a terminal
 from `xdg-terminals.list`, then falls back to desktop entries in the
 `TerminalEmulator` category.
@@ -103,6 +105,8 @@ otherwise.
 
 `wsmr check may-start` checks the login shell, VT, remote-session state,
 system target, and existing graphical units. It is intended for login scripts.
+It accepts both upstream uwsm syntax (`[N ...] -i -r -g S`) and wsmr flags
+(`--vtnr`, `-l`/`--no-login`, `--allow-remote`, `--gst-seconds`).
 Use `--verbose` to report all failed checks.
 
 ## `aux`

@@ -25,13 +25,16 @@ scans desktop entries in the `TerminalEmulator` category.
 
 ## Unit construction
 
-The default launch is a transient scope in `app-graphical.slice`. A service
-launch adds `Type=exec`, `ExitType=cgroup`, and session-specific environment
-values to the generated `systemd-run` arguments.
+The default launch is a transient scope in `app-graphical.slice` (`-s none`
+omits `--slice=`). Every launched unit carries `After=graphical-session.target`
+and `PartOf=graphical-session.target`. A service launch adds `Type=exec`,
+`ExitType=cgroup`, and session-specific environment values to the generated
+`systemd-run` arguments.
 
-Automatic unit names include the desktop name, application name, and random
-suffix. Names are escaped and truncated to systemd limits. Users may provide
-an explicit unit name or extra unit properties.
+Automatic unit names include the desktop name (omittable via `-x` or
+`UWSM_INSERT_XSD=false`), application name, and random suffix. Names are
+escaped and truncated to systemd limits. Users may provide an explicit unit
+name or extra unit properties.
 
 ## FIFO daemon
 

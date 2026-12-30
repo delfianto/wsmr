@@ -56,10 +56,7 @@ to remove.
 
 Every session also receives a random generation ID. Cleanup entries carry that
 ID, preventing an entry abandoned by an older session from being mistaken for
-one created by the current session.
-
-There is one narrow known race: an old `cleanup-env` process that is still
-running when a new generation begins cannot carry its old generation ID across
-the static unit boundary. `start` reduces the window by refusing to proceed
-while a compositor unit is active or activating. The limitation is documented
-in `src/session/state.rs`.
+one created by the current session. `prepare-env` also records systemd's
+`$INVOCATION_ID` alongside the generation ID so a late `ExecStopPost`
+(`aux cleanup-env`) from a superseded invocation becomes a safe no-op instead
+of touching a newer session's state.

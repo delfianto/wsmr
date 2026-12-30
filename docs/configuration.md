@@ -41,10 +41,17 @@ or restored when the session ends.
 | `UWSM_TWEAKS` | Enable or disable standard tweak drop-ins. |
 | `UWSM_NO_TWEAKS` | Deprecated inverse of `UWSM_TWEAKS`. |
 | `UWSM_APP_UNIT_TYPE` | Default `app` unit type: `scope` or `service`. |
+| `UWSM_INSERT_XSD` | Include desktop name in auto-generated `app` unit names (default `true`). |
 | `UWSM_FINALIZE_VARNAMES` | Space-separated variables added by `finalize`. |
 | `UWSM_WAIT_VARNAMES` | Extra variables required before readiness. |
-| `UWSM_WAIT_VARNAMES_TIMEOUT` | Readiness timeout in seconds; default 30. |
+| `UWSM_WAIT_VARNAMES_TIMEOUT` | Readiness timeout in seconds; default 30 (non-default values generate `50_timeout.conf`). |
 | `UWSM_WAIT_VARNAMES_SETTLETIME` | Delay after variables appear; default 0.2 seconds. |
+| `UWSM_SILENT_START` | `1` suppresses start stdout; `2` also suppresses non-fatal warnings. |
+| `UWSM_STOP_JOB_MODE` | Stop job mode: `replace` (default), `fail`, or `replace-irreversibly`. |
+| `UWSM_ALWAYS_EXPORT_VARNAMES` | Space-separated `+VAR`/`-VAR` overrides for forced export. |
+| `UWSM_NEVER_EXPORT_VARNAMES` | Space-separated `+VAR`/`-VAR` overrides excluded from export. |
+| `UWSM_ALWAYS_CLEANUP_VARNAMES` | Space-separated `+VAR`/`-VAR` overrides removed on stop. |
+| `UWSM_NEVER_CLEANUP_VARNAMES` | Space-separated `+VAR`/`-VAR` overrides preserved on stop. |
 
 The `UWSM_` prefix is retained for compatibility with upstream uwsm.
 
