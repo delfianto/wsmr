@@ -174,7 +174,16 @@ pub fn build_argv(spec: &LaunchSpec) -> Vec<String> {
                 a.push(format!("--setenv={k}={v}"));
             }
             match spec.silent {
-                Some(Silence::Out) => a.push("--property=StandardOutput=null".into()),
+                Some(Silence::Out) => {
+                    a.push("--property=StandardOutput=null".into());
+                    // Prevent stderr from inheriting the silenced stdout fd.
+                    if let Ok((default_out, default_err)) =
+                        crate::sysd::dbus::SessionBus::connect().and_then(|b| b.default_stdio())
+                        && default_err == "inherit"
+                    {
+                        a.push(format!("--property=StandardError={default_out}"));
+                    }
+                }
                 Some(Silence::Err) => a.push("--property=StandardError=null".into()),
                 Some(Silence::Both) => {
                     a.push("--property=StandardOutput=null".into());
@@ -326,8 +335,12 @@ fn resolve_target(opts: &AppOpts) -> Result<Resolved> {
         if !opts.terminal {
             return Err(Error::InvalidArg("no command given".into()));
         }
+        let (term_entry, term_id, term_action, _) = terminal::find_terminal_entry()?;
         if app_name.is_none() {
-            app_name = Some("terminal".to_string());
+            app_name = Some(term_id.trim_end_matches(".desktop").to_string());
+        }
+        if description.is_none() {
+            description = entry_description(&term_entry, term_action.as_deref());
         }
         return Ok(Resolved {
             cmdlines: vec![vec![]],
@@ -349,10 +362,14 @@ fn resolve_target(opts: &AppOpts) -> Result<Resolved> {
             want_terminal = true;
         }
         properties.push(format!("SourcePath={}", entry.filename));
-        workdir = entry
-            .path()
-            .map(str::to_string)
-            .filter(|d| Path::new(d).is_dir());
+        if let Some(d) = entry.path() {
+            if !Path::new(d).is_dir() {
+                return Err(Error::Resolve(format!(
+                    "entry Path is not a directory: {d}"
+                )));
+            }
+            workdir = Some(d.to_string());
+        }
         if app_name.is_none() {
             app_name = Some(entry_id.trim_end_matches(".desktop").to_string());
         }
@@ -360,8 +377,13 @@ fn resolve_target(opts: &AppOpts) -> Result<Resolved> {
             description = entry_description(&entry, main.entry_action.as_deref());
         }
         let exec = entry.exec(main.entry_action.as_deref())?;
-        let name = entry.get_localized("Name", None).unwrap_or_default();
-        let icon = entry.get("Icon", None).unwrap_or("");
+        let name = entry
+            .get_localized("Name", main.entry_action.as_deref())
+            .unwrap_or_default();
+        let icon = entry
+            .get("Icon", main.entry_action.as_deref())
+            .or_else(|| entry.get("Icon", None))
+            .unwrap_or("");
         let ctx = field::EntryCtx {
             name: &name,
             icon,
@@ -492,15 +514,21 @@ fn final_description(desc: &Option<String>, app_name: Option<&str>, cmd: &[Strin
         .unwrap_or_else(|| cmd_name(cmd))
 }
 
+fn join_name_generic(name: String, generic: String) -> Option<String> {
+    let joined = if !name.is_empty() && !generic.is_empty() && generic != name {
+        format!("{name} - {generic}")
+    } else if !name.is_empty() {
+        name
+    } else {
+        generic
+    };
+    (!joined.is_empty()).then_some(joined)
+}
+
 fn entry_description(entry: &DesktopEntry, action: Option<&str>) -> Option<String> {
     let name = entry.get_localized("Name", action).unwrap_or_default();
     let generic = entry.get_localized("GenericName", None).unwrap_or_default();
-    let joined = [name, generic]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" - ");
-    (!joined.is_empty()).then_some(joined)
+    join_name_generic(name, generic)
 }
 
 fn desktop_entry_env_description() -> Option<String> {
@@ -513,12 +541,7 @@ fn desktop_entry_env_description() -> Option<String> {
     };
     let name = pick("DESKTOP_ENTRY_NAME_L", "DESKTOP_ENTRY_NAME");
     let generic = pick("DESKTOP_ENTRY_GENERICNAME_L", "DESKTOP_ENTRY_GENERICNAME");
-    let joined = [name, generic]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" - ");
-    (!joined.is_empty()).then_some(joined)
+    join_name_generic(name, generic)
 }
 
 fn session_specific_env() -> Vec<(String, String)> {

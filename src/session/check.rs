@@ -25,6 +25,8 @@ pub struct CheckOpts {
     pub gst_seconds: u64,
     /// Report all checks, not just the first failure.
     pub verbose: bool,
+    /// Suppress progress output while waiting on `graphical.target`.
+    pub quiet: bool,
 }
 
 /// Outcome: hard errors, visible dealbreakers, and silent dealbreakers.
@@ -72,7 +74,7 @@ pub trait Probes {
 
 /// Run the precondition checks (wires in the real [`SysProbes`]).
 pub fn check_may_start(opts: &CheckOpts) -> Verdict {
-    check_may_start_with(opts, &SysProbes::new())
+    check_may_start_with(opts, &SysProbes::new(opts.quiet))
 }
 
 /// Run the precondition checks against an arbitrary [`Probes`] implementation.
@@ -236,20 +238,22 @@ pub fn check_may_start_with(opts: &CheckOpts, p: &impl Probes) -> Verdict {
 /// The real probe implementation: actual uid/env/`/proc`/D-Bus calls.
 pub struct SysProbes {
     sysbus: RefCell<Option<SystemBus>>,
+    quiet: bool,
 }
 
 impl SysProbes {
     /// Construct a probe set with no system-bus connection yet.
-    pub fn new() -> SysProbes {
+    pub fn new(quiet: bool) -> SysProbes {
         SysProbes {
             sysbus: RefCell::new(None),
+            quiet,
         }
     }
 }
 
 impl Default for SysProbes {
     fn default() -> Self {
-        Self::new()
+        Self::new(false)
     }
 }
 
@@ -270,7 +274,8 @@ impl Probes for SysProbes {
         // SAFETY: getppid is always safe.
         let ppid = unsafe { libc::getppid() };
         let path = format!("/proc/{ppid}/cmdline");
-        std::fs::read_to_string(&path).map_err(|e| Error::io(path, e))
+        let raw = std::fs::read_to_string(&path).map_err(|e| Error::io(path, e))?;
+        Ok(raw.split('\0').next().unwrap_or_default().to_string())
     }
 
     fn compositor_active(&self) -> Result<bool> {
@@ -313,10 +318,11 @@ impl Probes for SysProbes {
             .borrow()
             .as_ref()
             .expect("connect_system before graphical_target_reached")
-            .wait_for_unit(
+            .wait_for_unit_quiet(
                 "graphical.target",
                 &["active", "activating"],
                 Duration::from_secs(secs),
+                self.quiet,
             )
     }
 }
@@ -413,6 +419,7 @@ mod tests {
             allow_remote: false,
             gst_seconds: 0,
             verbose: false,
+            quiet: false,
         }
     }
 

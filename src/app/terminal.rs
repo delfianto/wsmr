@@ -29,8 +29,9 @@ pub struct TermOpts {
 /// Resolve a terminal emulator and assemble `(cmdline, exec_arg)`: the terminal
 /// command (with options) and the argument used to pass a command to it.
 pub fn resolve_terminal(opts: &TermOpts) -> Result<(Vec<String>, Vec<String>)> {
-    let (entry, action) = find_terminal_entry()?;
-    build_terminal(&entry, action.as_deref(), opts)
+    let (entry, entry_id, action, default_execarg) = find_terminal_entry()?;
+    let _ = entry_id;
+    build_terminal_with_default(&entry, action.as_deref(), opts, default_execarg.as_deref())
 }
 
 /// Build the terminal cmdline + exec-arg from a resolved entry (pure; tested).
@@ -38,6 +39,17 @@ pub fn build_terminal(
     entry: &DesktopEntry,
     action: Option<&str>,
     opts: &TermOpts,
+) -> Result<(Vec<String>, Vec<String>)> {
+    build_terminal_with_default(entry, action, opts, None)
+}
+
+/// Same as [`build_terminal`], accepting an optional `/execarg_default` override
+/// from `xdg-terminals.list` before falling back to `"-e"`.
+pub fn build_terminal_with_default(
+    entry: &DesktopEntry,
+    action: Option<&str>,
+    opts: &TermOpts,
+    default_execarg: Option<&str>,
 ) -> Result<(Vec<String>, Vec<String>)> {
     let mut cmdline = entry.exec(action)?;
 
@@ -51,6 +63,7 @@ pub fn build_terminal(
         ],
     )
     .map(|s| expand_str(&s))
+    .or_else(|| default_execarg.map(str::to_string))
     .unwrap_or_else(|| "-e".to_string());
     let exec_arg = if exec_arg_raw.is_empty() {
         Vec::new()
@@ -111,21 +124,40 @@ fn append_opt(cmdline: &mut Vec<String>, entry: &DesktopEntry, keys: &[&str], va
 }
 
 /// Find the preferred terminal emulator: honor the `xdg-terminals.list` files,
-/// else scan `applications` for a `TerminalEmulator`.
-pub fn find_terminal_entry() -> Result<(DesktopEntry, Option<String>)> {
-    let (explicit, excluded) = read_terminal_lists();
+/// else scan `applications` for a `TerminalEmulator`. Returns
+/// `(entry, entry_id, action, default_execarg)`.
+pub fn find_terminal_entry() -> Result<(DesktopEntry, String, Option<String>, Option<String>)> {
+    let lists = read_terminal_lists();
 
-    for (id, action) in &explicit {
-        if let Some(e) = find::find_entry("applications", id)?
-            && is_terminal(&e)
-            && e.check_basic(action.as_deref()).is_ok()
-        {
-            return Ok((e, action.clone()));
+    if !lists.explicit.is_empty() {
+        // Index once across the XDG applications hierarchy instead of walking
+        // the directory tree per explicit terminal entry.
+        let mut index: HashMap<String, PathBuf> = HashMap::new();
+        for (id, path) in find::list("applications") {
+            index.entry(id).or_insert(path);
+        }
+        for (id, action) in &lists.explicit {
+            let Some(path) = index.get(id) else {
+                continue;
+            };
+            let Ok(content) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            let Ok(e) = DesktopEntry::parse(&path.to_string_lossy(), &content) else {
+                continue;
+            };
+            if is_terminal(&e) && e.check_basic(action.as_deref()).is_ok() {
+                let dflt = lists.default_execargs.get(id).cloned();
+                return Ok((e, id.clone(), action.clone(), dflt));
+            }
         }
     }
 
-    scan_for_terminal(&excluded)
-        .map(|e| (e, None))
+    scan_for_terminal(&lists.excluded)
+        .map(|(e, id)| {
+            let dflt = lists.default_execargs.get(&id).cloned();
+            (e, id, None, dflt)
+        })
         .ok_or_else(|| Error::Resolve("could not find a terminal emulator".into()))
 }
 
@@ -133,7 +165,7 @@ pub fn find_terminal_entry() -> Result<(DesktopEntry, Option<String>)> {
 /// not-terminals neg-cache (path→mtime) to skip entries already known not to be
 /// terminals without re-parsing them. Newly-rejected non-terminals are added and
 /// the cache is persisted. Best-effort: scan/cache IO errors are swallowed.
-fn scan_for_terminal(excluded: &HashSet<String>) -> Option<DesktopEntry> {
+fn scan_for_terminal(excluded: &HashSet<String>) -> Option<(DesktopEntry, String)> {
     let mut cache = load_not_terminals();
     let mut changed = false;
     let mut found = None;
@@ -153,7 +185,7 @@ fn scan_for_terminal(excluded: &HashSet<String>) -> Option<DesktopEntry> {
         };
         let is_term = is_terminal(&e);
         if is_term && e.check_basic(None).is_ok() && e.check_showin().is_ok() {
-            found = Some(e);
+            found = Some((e, id));
             break;
         }
         if !is_term {
@@ -225,13 +257,20 @@ fn is_terminal(e: &DesktopEntry) -> bool {
     e.categories().iter().any(|c| c == "TerminalEmulator")
 }
 
+struct TerminalLists {
+    explicit: Vec<(String, Option<String>)>,
+    excluded: HashSet<String>,
+    default_execargs: HashMap<String, String>,
+}
+
 /// Read `<desktop>-xdg-terminals.list` + `xdg-terminals.list` from config dirs
 /// and system `xdg-terminal-exec` data dirs. Returns the explicit preference
-/// list and the set of excluded ids.
-fn read_terminal_lists() -> (Vec<(String, Option<String>)>, HashSet<String>) {
+/// list, excluded ids, and `/execarg_default` overrides.
+fn read_terminal_lists() -> TerminalLists {
     let mut explicit: Vec<(String, Option<String>)> = Vec::new();
     let mut excluded: HashSet<String> = HashSet::new();
     let mut protected: HashSet<String> = HashSet::new();
+    let mut default_execargs: HashMap<String, String> = HashMap::new();
 
     let mut files: Vec<String> = std::env::var("XDG_CURRENT_DESKTOP")
         .unwrap_or_default()
@@ -242,7 +281,17 @@ fn read_terminal_lists() -> (Vec<(String, Option<String>)>, HashSet<String>) {
     files.push("xdg-terminals.list".to_string());
 
     let mut dirs = xdg::config_paths();
+    let data_home = xdg::data_home();
+    let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
     for d in xdg::data_dirs() {
+        if d == data_home {
+            continue;
+        }
+        if let Some(ref h) = home
+            && d.starts_with(h)
+        {
+            continue;
+        }
         dirs.push(d.join("xdg-terminal-exec"));
     }
 
@@ -251,24 +300,44 @@ fn read_terminal_lists() -> (Vec<(String, Option<String>)>, HashSet<String>) {
             let Ok(content) = std::fs::read_to_string(dir.join(f)) else {
                 continue;
             };
-            parse_terminal_list(&content, &mut explicit, &mut excluded, &mut protected);
+            parse_terminal_list(
+                &content,
+                &mut explicit,
+                &mut excluded,
+                &mut protected,
+                &mut default_execargs,
+            );
         }
     }
-    (explicit, excluded)
+    TerminalLists {
+        explicit,
+        excluded,
+        default_execargs,
+    }
 }
 
 /// Apply one `xdg-terminals.list` file's lines to the running preference state.
-/// `+id` protects/un-excludes, `-id` excludes, a bare `id` appends to the
-/// preference list; `#` lines and blanks are ignored. Pure (no I/O).
+/// `+id` protects/un-excludes, `-id` excludes, `/execarg_default:id:arg` sets a
+/// fallback exec arg, and a bare `id` appends to the preference list.
 fn parse_terminal_list(
     content: &str,
     explicit: &mut Vec<(String, Option<String>)>,
     excluded: &mut HashSet<String>,
     protected: &mut HashSet<String>,
+    default_execargs: &mut HashMap<String, String>,
 ) {
     for line in content.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("/execarg_default:")
+            && let Some((id_prefix, arg)) = rest.split_once(".desktop:")
+        {
+            let id = format!("{id_prefix}.desktop");
+            default_execargs
+                .entry(id)
+                .or_insert_with(|| arg.to_string());
             continue;
         }
         let (fb, rest) = match line.strip_prefix('-') {
@@ -387,25 +456,33 @@ mod tests {
         let mut explicit = Vec::new();
         let mut excluded = HashSet::new();
         let mut protected = HashSet::new();
+        let mut defaults = HashMap::new();
         parse_terminal_list(
-            "# comment\n\nfoo.desktop\n-bar.desktop\nfoo.desktop\n",
+            "# comment\n\nfoo.desktop\n-bar.desktop\nfoo.desktop\n/execarg_default:foo.desktop:--cmd\n",
             &mut explicit,
             &mut excluded,
             &mut protected,
+            &mut defaults,
         );
         // bare id appended once (dup ignored); '-' excludes
         assert_eq!(explicit, vec![("foo.desktop".to_string(), None)]);
         assert!(excluded.contains("bar.desktop"));
+        assert_eq!(
+            defaults.get("foo.desktop").map(String::as_str),
+            Some("--cmd")
+        );
 
         // '+' protects so a later '-' cannot exclude it
         let mut explicit = Vec::new();
         let mut excluded = HashSet::new();
         let mut protected = HashSet::new();
+        let mut defaults = HashMap::new();
         parse_terminal_list(
             "+keep.desktop\n-keep.desktop\n",
             &mut explicit,
             &mut excluded,
             &mut protected,
+            &mut defaults,
         );
         assert!(protected.contains("keep.desktop"));
         assert!(!excluded.contains("keep.desktop"));
@@ -449,8 +526,9 @@ mod tests {
         std::fs::write(cfg.join("xdg-terminals.list"), "myterm.desktop\n").unwrap();
 
         with_env(&isolated_term_env(&root, &cfg), || {
-            let (e, action) = find_terminal_entry().unwrap();
+            let (e, id, action, _dflt) = find_terminal_entry().unwrap();
             assert!(is_terminal(&e));
+            assert_eq!(id, "myterm.desktop");
             assert!(action.is_none());
         });
 

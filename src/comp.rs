@@ -183,6 +183,28 @@ fn resolve_entry(input: &ResolveInput, main: &MainArg, entry_id: &str) -> Result
 
     // command line = the entry's Exec, plus any args after the entry on the CLI
     let mut cmdline = entry.exec(action)?;
+    let mut inner_dn: Vec<String> = Vec::new();
+    let mut inner_exclusive = false;
+    let mut inner_name: Option<String> = None;
+    let mut inner_desc: Option<String> = None;
+    let mut entry = entry;
+    let mut action_owned = main.entry_action.clone();
+
+    // Unwrap self-referential wrapper desktop entries (e.g.
+    // `Exec=/usr/bin/wsmr start -e -D Hyprland hyprland.desktop`).
+    let wrapper_bin = file_basename(cmdline.first().map(String::as_str).unwrap_or(""));
+    if matches!(wrapper_bin.as_str(), "wsmr" | "uwsm") {
+        let unwrapped = unwrap_wrapper_entry(&cmdline, entry_id, main.entry_action.as_deref())?;
+        cmdline = unwrapped.cmdline;
+        inner_dn = unwrapped.desktop_names;
+        inner_exclusive = unwrapped.desktop_names_exclusive;
+        inner_name = unwrapped.name;
+        inner_desc = unwrapped.description;
+        if let Some(inner_entry) = unwrapped.entry {
+            entry = inner_entry;
+            action_owned = unwrapped.action;
+        }
+    }
     cmdline.extend(input.wm_cmdline.iter().skip(1).cloned());
 
     // id = the entry id verbatim, `.desktop` suffix and all (units become
@@ -201,8 +223,8 @@ fn resolve_entry(input: &ResolveInput, main: &MainArg, entry_id: &str) -> Result
     let bin_name = file_basename(cmdline.first().map(String::as_str).unwrap_or(&id));
     let bin_id = sanitize_bin_id(&bin_name);
 
-    // desktop names: same merge as the bare case, but the entry's `DesktopNames`
-    // is an additional source (after XDG_CURRENT_DESKTOP + CLI `-D`).
+    // desktop names: upstream order is XDG_CURRENT_DESKTOP -> entry
+    // DesktopNames -> wrapper -D -> outer CLI -D.
     let entry_dn: Vec<String> = entry
         .get("DesktopNames", None)
         .map(|s| {
@@ -213,12 +235,21 @@ fn resolve_entry(input: &ResolveInput, main: &MainArg, entry_id: &str) -> Result
         })
         .unwrap_or_default();
     let mut desktop_names: Vec<String> = Vec::new();
+    let mut cli_desktop_names = input.desktop_names.clone();
+    let mut cli_desktop_names_exclusive = input.desktop_names_exclusive;
     if input.desktop_names_exclusive {
         desktop_names.extend(input.desktop_names.iter().cloned());
+    } else if inner_exclusive {
+        desktop_names.extend(inner_dn.iter().cloned());
+        if cli_desktop_names.is_empty() {
+            cli_desktop_names = inner_dn;
+            cli_desktop_names_exclusive = true;
+        }
     } else {
         desktop_names.extend(input.xdg_current_desktop.iter().cloned());
-        desktop_names.extend(input.desktop_names.iter().cloned());
         desktop_names.extend(entry_dn);
+        desktop_names.extend(inner_dn);
+        desktop_names.extend(input.desktop_names.iter().cloned());
         if desktop_names.is_empty() {
             desktop_names.push(bin_name.clone());
         }
@@ -228,11 +259,13 @@ fn resolve_entry(input: &ResolveInput, main: &MainArg, entry_id: &str) -> Result
     let name = input
         .name
         .clone()
-        .or_else(|| entry.get_localized("Name", action));
+        .or(inner_name)
+        .or_else(|| entry_display_name(&entry, action_owned.as_deref()));
     let description = input
         .description
         .clone()
-        .or_else(|| entry.get_localized("Comment", action));
+        .or(inner_desc)
+        .or_else(|| entry.get_localized("Comment", action_owned.as_deref()));
 
     Ok(CompGlobals {
         cmdline,
@@ -243,9 +276,112 @@ fn resolve_entry(input: &ResolveInput, main: &MainArg, entry_id: &str) -> Result
         desktop_names,
         name,
         description,
-        cli_desktop_names: input.desktop_names.clone(),
-        cli_desktop_names_exclusive: input.desktop_names_exclusive,
+        cli_desktop_names,
+        cli_desktop_names_exclusive,
     })
+}
+
+struct UnwrappedEntry {
+    cmdline: Vec<String>,
+    desktop_names: Vec<String>,
+    desktop_names_exclusive: bool,
+    name: Option<String>,
+    description: Option<String>,
+    entry: Option<DesktopEntry>,
+    action: Option<String>,
+}
+
+fn unwrap_wrapper_entry(
+    wrapper_cmdline: &[String],
+    outer_id: &str,
+    outer_action: Option<&str>,
+) -> Result<UnwrappedEntry> {
+    use clap::Parser;
+    if wrapper_cmdline.get(1).map(String::as_str) != Some("start") {
+        return Err(Error::Resolve(format!(
+            "entry \"{outer_id}\" invokes wsmr/uwsm without the \"start\" subcommand"
+        )));
+    }
+    let cli = crate::cli::Cli::try_parse_from(
+        std::iter::once("wsmr".to_string()).chain(wrapper_cmdline.iter().skip(1).cloned()),
+    )
+    .map_err(|e| Error::Resolve(format!("entry \"{outer_id}\" has invalid start args: {e}")))?;
+    let crate::cli::Command::Start(start_args) = cli.command else {
+        return Err(Error::Resolve(format!(
+            "entry \"{outer_id}\" does not invoke start"
+        )));
+    };
+    if start_args.dry_run || start_args.only_generate {
+        return Err(Error::Resolve(format!(
+            "entry \"{outer_id}\" must not use --dry-run or --only-generate"
+        )));
+    }
+    let inner_main = MainArg::parse(&start_args.wm_cmdline[0])?;
+    let desktop_names: Vec<String> = start_args
+        .desktop_names
+        .as_deref()
+        .unwrap_or_default()
+        .split(':')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+
+    if let Some(inner_id) = &inner_main.entry_id {
+        if inner_id == outer_id && inner_main.entry_action.as_deref() == outer_action {
+            return Err(Error::Resolve(format!(
+                "entry \"{outer_id}\" points to itself"
+            )));
+        }
+        let inner_entry = match &inner_main.path {
+            Some(p) => {
+                let content = std::fs::read_to_string(p).map_err(|e| Error::io(p, e))?;
+                DesktopEntry::parse(&p.to_string_lossy(), &content)?
+            }
+            None => find::find_entry("wayland-sessions", inner_id)?
+                .ok_or_else(|| Error::Resolve(format!("compositor entry not found: {inner_id}")))?,
+        };
+        inner_entry.check_basic(inner_main.entry_action.as_deref())?;
+        let mut inner_cmd = inner_entry.exec(inner_main.entry_action.as_deref())?;
+        let inner_bin = file_basename(inner_cmd.first().map(String::as_str).unwrap_or(""));
+        if matches!(inner_bin.as_str(), "wsmr" | "uwsm") {
+            return Err(Error::Resolve(format!(
+                "entry \"{outer_id}\" chains into another wrapper entry \"{inner_id}\""
+            )));
+        }
+        inner_cmd.extend(start_args.wm_cmdline.iter().skip(1).cloned());
+        return Ok(UnwrappedEntry {
+            cmdline: inner_cmd,
+            desktop_names,
+            desktop_names_exclusive: start_args.desktop_names_exclusive,
+            name: start_args.wm_name,
+            description: start_args.wm_comment,
+            action: inner_main.entry_action,
+            entry: Some(inner_entry),
+        });
+    }
+
+    Ok(UnwrappedEntry {
+        cmdline: start_args.wm_cmdline,
+        desktop_names,
+        desktop_names_exclusive: start_args.desktop_names_exclusive,
+        name: start_args.wm_name,
+        description: start_args.wm_comment,
+        entry: None,
+        action: None,
+    })
+}
+
+fn entry_display_name(entry: &DesktopEntry, action: Option<&str>) -> Option<String> {
+    let name = entry.get_localized("Name", action).unwrap_or_default();
+    let generic = entry.get_localized("GenericName", None).unwrap_or_default();
+    let joined = if !generic.is_empty() && generic != name && !name.is_empty() {
+        format!("{name} - {generic}")
+    } else if !name.is_empty() {
+        name
+    } else {
+        generic
+    };
+    (!joined.is_empty()).then_some(joined)
 }
 
 fn is_action_id(s: &str) -> bool {
@@ -567,5 +703,57 @@ mod tests {
         };
         let cg = CompGlobals::resolve(&input).unwrap();
         assert_eq!(cg.desktop_names, vec!["Custom"]);
+    }
+
+    #[test]
+    fn resolve_entry_desktop_name_order_cli_after_entry() {
+        let td = crate::testutil::TempDir::new("comp-dn");
+        let path = td.path().join("c.desktop");
+        std::fs::write(
+            &path,
+            "[Desktop Entry]\nType=Application\nName=MyComp\nGenericName=Compositor\nExec=sh\nDesktopNames=EntryDN;\n",
+        )
+        .unwrap();
+        let input = ResolveInput {
+            wm_cmdline: vec![path.to_string_lossy().into_owned()],
+            xdg_current_desktop: vec!["EnvDN".into()],
+            desktop_names: vec!["CliDN".into()],
+            ..Default::default()
+        };
+        let cg = CompGlobals::resolve(&input).unwrap();
+        assert_eq!(cg.desktop_names, vec!["EnvDN", "EntryDN", "CliDN"]);
+        assert_eq!(cg.name.as_deref(), Some("MyComp - Compositor"));
+    }
+
+    #[test]
+    fn resolve_entry_unwraps_wrapper_and_rejects_self_recursion() {
+        let td = crate::testutil::TempDir::new("comp-wrap");
+        let wrapper = td.path().join("wrap.desktop");
+        std::fs::write(
+            &wrapper,
+            "[Desktop Entry]\nType=Application\nName=Wrap\nExec=wsmr start -e -D Hyprland sh\n",
+        )
+        .unwrap();
+        let cg = CompGlobals::resolve(&ResolveInput {
+            wm_cmdline: vec![wrapper.to_string_lossy().into_owned()],
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(cg.cmdline, vec!["sh"]);
+        assert_eq!(cg.desktop_names, vec!["Hyprland"]);
+        assert!(cg.cli_desktop_names_exclusive);
+
+        let self_ref = td.path().join("self.desktop");
+        std::fs::write(
+            &self_ref,
+            "[Desktop Entry]\nType=Application\nName=Self\nExec=wsmr start self.desktop\n",
+        )
+        .unwrap();
+        let err = CompGlobals::resolve(&ResolveInput {
+            wm_cmdline: vec![self_ref.to_string_lossy().into_owned()],
+            ..Default::default()
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("points to itself"));
     }
 }

@@ -78,11 +78,7 @@ pub fn run() -> Result<()> {
         let out_path = create_fifo("wsmr-app-daemon-out")?;
 
         let line = std::fs::read_to_string(&in_path).map_err(|e| Error::io(&in_path, e))?;
-        let args: Vec<String> = line
-            .split('\0')
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect();
+        let args = parse_request(&line);
 
         match args.first().map(String::as_str) {
             None => send_reply("error 'No args given!' 2"),
@@ -103,6 +99,17 @@ pub fn run() -> Result<()> {
                 shquote(&format!("Invalid arguments: {}", args.join(" ")))
             )),
         }
+    }
+}
+
+/// Parse a NUL-separated daemon request without dropping intentional empty
+/// string arguments in the middle of argv.
+fn parse_request(line: &str) -> Vec<String> {
+    let trimmed = line.trim_matches('\0');
+    if trimmed.is_empty() {
+        Vec::new()
+    } else {
+        trimmed.split('\0').map(str::to_string).collect()
     }
 }
 
@@ -224,6 +231,16 @@ fn is_fifo(p: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_request_preserves_interior_empty_args() {
+        assert!(parse_request("").is_empty());
+        assert!(parse_request("\0\0").is_empty());
+        assert_eq!(
+            parse_request("\0app\0--\0sh\0-c\0\0true\0"),
+            vec!["app", "--", "sh", "-c", "", "true"]
+        );
+    }
 
     #[test]
     fn handle_app_emits_exec_systemd_run() {

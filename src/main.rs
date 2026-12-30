@@ -92,17 +92,25 @@ fn check(args: CheckArgs) -> WResult<()> {
             Ok(())
         }
         CheckCmd::MayStart(a) => {
-            let vtnr = if a.vtnr.is_empty() {
-                vec![1]
-            } else {
+            let vtnr = if !a.vtnr.is_empty() {
                 a.vtnr.clone()
+            } else if !a.vtnr_flag.is_empty() {
+                a.vtnr_flag.clone()
+            } else {
+                vec![1]
+            };
+            let gst_seconds = if a.gst_seconds > 0 {
+                a.gst_seconds as u64
+            } else {
+                0
             };
             let verdict = session::check::check_may_start(&session::check::CheckOpts {
                 no_login: a.no_login,
                 vtnr,
                 allow_remote: a.allow_remote,
-                gst_seconds: a.gst_seconds,
+                gst_seconds,
                 verbose: a.verbose,
+                quiet: a.quiet,
             });
             if verdict.may_start() {
                 if a.verbose {
@@ -491,5 +499,54 @@ mod tests {
     fn apply_hardcode_errors_when_not_found() {
         let mut c = comp(&["definitely-not-a-real-binary-xyz"]);
         assert!(apply_hardcode(&mut c, true).is_err());
+    }
+
+    #[test]
+    fn may_start_accepts_uwsm_and_wsmr_flags() {
+        let uwsm = Cli::try_parse_from([
+            "wsmr",
+            "check",
+            "may-start",
+            "1",
+            "2",
+            "-i",
+            "-r",
+            "-g",
+            "0",
+        ])
+        .unwrap();
+        let Command::Check(c1) = uwsm.command else {
+            panic!("expected check");
+        };
+        let CheckCmd::MayStart(a1) = c1.what else {
+            panic!("expected may-start");
+        };
+        assert_eq!(a1.vtnr, vec![1, 2]);
+        assert!(a1.no_login);
+        assert!(a1.allow_remote);
+        assert_eq!(a1.gst_seconds, 0);
+
+        let wsmr = Cli::try_parse_from([
+            "wsmr",
+            "check",
+            "may-start",
+            "--no-login",
+            "--vtnr",
+            "0",
+            "--gst-seconds",
+            "1",
+            "-q",
+        ])
+        .unwrap();
+        let Command::Check(c2) = wsmr.command else {
+            panic!("expected check");
+        };
+        let CheckCmd::MayStart(a2) = c2.what else {
+            panic!("expected may-start");
+        };
+        assert_eq!(a2.vtnr_flag, vec![0]);
+        assert!(a2.no_login);
+        assert!(a2.quiet);
+        assert_eq!(a2.gst_seconds, 1);
     }
 }

@@ -234,27 +234,37 @@ pub struct IsActiveArgs {
     pub wm: Option<String>,
 }
 
-/// `check may-start` arguments.
+/// `check may-start` arguments (accepts both upstream `uwsm` positional VT /
+/// `-i`/`-r`/`-g` syntax and `wsmr`'s `--vtnr`/`-l`/`--allow-remote`/`--gst-seconds`).
 #[derive(Args, Debug)]
 pub struct MayStartArgs {
     /// Verbose output (report all failed checks).
-    #[arg(short = 'v', long = "verbose")]
+    #[arg(short = 'v', long = "verbose", conflicts_with = "quiet")]
     pub verbose: bool,
     /// Suppress non-fatal output.
     #[arg(short = 'q', long = "quiet")]
     pub quiet: bool,
     /// Skip the "in a login shell" check.
-    #[arg(short = 'l', long = "no-login")]
+    #[arg(short = 'i', visible_short_alias = 'l', long = "no-login")]
     pub no_login: bool,
     /// Allowed VT number(s) (default 1); use `0` to disable VT checks.
-    #[arg(long = "vtnr", value_delimiter = ',', num_args = 1..)]
+    #[arg(value_name = "N", conflicts_with = "vtnr_flag")]
     pub vtnr: Vec<u32>,
+    /// Allowed VT number(s), comma-separated (alias for positional `N`).
+    #[arg(long = "vtnr", value_delimiter = ',', num_args = 1..)]
+    pub vtnr_flag: Vec<u32>,
     /// Allow starting in a remote session.
-    #[arg(long = "allow-remote")]
+    #[arg(short = 'r', long = "allow-remote")]
     pub allow_remote: bool,
-    /// Seconds to wait for the system graphical.target (0 = skip).
-    #[arg(long = "gst-seconds", default_value_t = 0)]
-    pub gst_seconds: u64,
+    /// Seconds to wait for the system graphical.target (0 or negative = skip).
+    #[arg(
+        short = 'g',
+        long = "gst-seconds",
+        value_name = "S",
+        default_value_t = 60,
+        allow_negative_numbers = true
+    )]
+    pub gst_seconds: i64,
 }
 
 /// `aux` arguments.
