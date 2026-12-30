@@ -728,10 +728,15 @@ mod tests {
     #[test]
     fn resolve_entry_unwraps_wrapper_and_rejects_self_recursion() {
         let td = crate::testutil::TempDir::new("comp-wrap");
+        let wrapper_bin = td.path().join("wsmr");
+        std::os::unix::fs::symlink("/bin/true", &wrapper_bin).unwrap();
         let wrapper = td.path().join("wrap.desktop");
         std::fs::write(
             &wrapper,
-            "[Desktop Entry]\nType=Application\nName=Wrap\nExec=wsmr start -e -D Hyprland sh\n",
+            format!(
+                "[Desktop Entry]\nType=Application\nName=Wrap\nExec={} start -e -D Hyprland sh\n",
+                wrapper_bin.display()
+            ),
         )
         .unwrap();
         let cg = CompGlobals::resolve(&ResolveInput {
@@ -746,7 +751,10 @@ mod tests {
         let self_ref = td.path().join("self.desktop");
         std::fs::write(
             &self_ref,
-            "[Desktop Entry]\nType=Application\nName=Self\nExec=wsmr start self.desktop\n",
+            format!(
+                "[Desktop Entry]\nType=Application\nName=Self\nExec={} start self.desktop\n",
+                wrapper_bin.display()
+            ),
         )
         .unwrap();
         let err = CompGlobals::resolve(&ResolveInput {

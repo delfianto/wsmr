@@ -1,30 +1,15 @@
-Initial proper Arch Linux package release.
+Aligns systemd units and app launching with uwsm 0.28.0 and systemd 263. Improves readiness, finalization, environment cleanup, desktop-entry handling, and app-daemon framing. Reuses D-Bus manager proxies and reduces session startup overhead.
 
-## Install
+## Arch Linux packages
 
-```bash
-sudo pacman -U wsmr-0.2.2-1-x86_64.pkg.tar.zst
-```
+| CPU tier | Asset suffix |
+| --- | --- |
+| Baseline x86-64 | `-x86_64.pkg.tar.zst` |
+| x86-64-v3 | `-x86_64_v3.pkg.tar.zst` |
+| x86-64-v4 | `-x86_64_v4.pkg.tar.zst` |
+| AMD Zen 4 | `-znver4-x86_64_v4.pkg.tar.zst` |
+| AMD Zen 5 | `-znver5-x86_64_v4.pkg.tar.zst` |
 
-## Package
+Choose the baseline package for stock Arch with its default architecture configuration. Use `pacman -U` with the package for your configured architecture. Verify your download with `SHA256SUMS`.
 
-- Package: `wsmr`
-- Version: `0.2.2-1`
-- Architecture: `x86_64`
-- Installs: /usr/bin/wsmr
-- Package group: `tc`
-
-The package belongs to the `tc` group. To hold these locally built packages at their
-installed version, add this to `/etc/pacman.conf`:
-
-```ini
-IgnoreGroup = tc
-```
-
-## Contents
-
-- Installs `wsmr` to `/usr/bin` and the Hyprland display-manager entry.
-
-## Notes
-
-See arch/packaging.md for the local packaging details.
+[Full changelog](https://github.com/delfianto/wsmr/compare/v0.2.2...v0.3.0)
