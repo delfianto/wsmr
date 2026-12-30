@@ -151,7 +151,11 @@ fn run_with(comp: &CompGlobals, opts: &StartOpts, bus: &impl SessionOps) -> Resu
         }
     }
     let envelope = format!("wayland-session-envelope@{}.target", comp.id_unit_string);
+    let silent = parse_silent_start(std::env::var("UWSM_SILENT_START").ok().as_deref());
     let mut cmd = Command::new("systemd-cat");
+    if silent >= 1 {
+        cmd.env("UWSM_SH_NO_STDOUT", "1");
+    }
     cmd.args([
         "--identifier=wsmr",
         "--stderr-priority=err",
@@ -163,6 +167,26 @@ fn run_with(comp: &CompGlobals, opts: &StartOpts, bus: &impl SessionOps) -> Resu
     crate::coverage::flush_before_exec();
     let err = cmd.exec();
     Err(Error::io("systemd-cat", err))
+}
+
+/// Parse `$UWSM_SILENT_START` matching upstream `uwsm`: `0` (normal), `1`
+/// (suppress stdout), `>= 2` (also suppress non-fatal warnings). Invalid or
+/// absent values fall back to `0`.
+fn parse_silent_start(raw: Option<&str>) -> i64 {
+    let Some(s) = raw else {
+        return 0;
+    };
+    if let Ok(n) = s.parse::<i64>() {
+        return n.max(0);
+    }
+    match s.to_ascii_lowercase().as_str() {
+        "" | "no" | "false" | "n" => 0,
+        "yes" | "true" | "y" => 1,
+        _ => {
+            eprintln!("wsmr: invalid UWSM_SILENT_START value {s:?} ignored, using 0.");
+            0
+        }
+    }
 }
 
 /// Wait on the system `graphical.target` per `gate`, warning-and-continuing
@@ -182,12 +206,15 @@ fn gst_gate(gate: GstGate) -> Result<()> {
             "system has not reached graphical.target; aborting".into(),
         ));
     }
-    let msg = "wsmr: system has not reached graphical.target. It might be a good idea to check the \
-               default system target, or screen for this with \"wsmr check may-start\". Continuing in \
-               5 seconds...";
-    eprintln!("{msg}");
-    crate::session::log_notice_to_journal(msg);
-    std::thread::sleep(Duration::from_secs(5));
+    let silent = parse_silent_start(std::env::var("UWSM_SILENT_START").ok().as_deref());
+    if silent < 2 {
+        let msg = "wsmr: system has not reached graphical.target. It might be a good idea to check the \
+                   default system target, or screen for this with \"wsmr check may-start\". Continuing in \
+                   5 seconds...";
+        eprintln!("{msg}");
+        crate::session::log_notice_to_journal(msg);
+        std::thread::sleep(Duration::from_secs(5));
+    }
     Ok(())
 }
 
@@ -284,6 +311,19 @@ fn report(dir: &Path, outcome: &GenOutcome) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_silent_start_cases() {
+        assert_eq!(parse_silent_start(None), 0);
+        assert_eq!(parse_silent_start(Some("")), 0);
+        assert_eq!(parse_silent_start(Some("0")), 0);
+        assert_eq!(parse_silent_start(Some("1")), 1);
+        assert_eq!(parse_silent_start(Some("2")), 2);
+        assert_eq!(parse_silent_start(Some("true")), 1);
+        assert_eq!(parse_silent_start(Some("false")), 0);
+        assert_eq!(parse_silent_start(Some("-3")), 0);
+        assert_eq!(parse_silent_start(Some("bogus")), 0);
+    }
 
     #[test]
     fn refuse_if_active_blocks_only_when_active() {

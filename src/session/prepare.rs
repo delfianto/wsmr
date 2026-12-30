@@ -173,15 +173,39 @@ fn run_loader(
     let _ = std::fs::remove_file(&aux_path);
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let parsed = dump::parse_shell_dump(&stdout, mark)?;
-    if !output.status.success() {
-        return Err(Error::Resolve(format!(
-            "env preloader shell exited with {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !stderr.trim().is_empty() {
+        eprintln!("{}", stderr.trim_end());
     }
-    Ok(parsed.env)
+    match dump::parse_shell_dump(&stdout, mark) {
+        Ok(parsed) => {
+            if !parsed.messages.trim().is_empty() {
+                println!("{}", parsed.messages.trim_end());
+            }
+            if !output.status.success() {
+                return Err(Error::Resolve(format!(
+                    "env preloader shell exited with {}: {}",
+                    output.status,
+                    stderr.trim()
+                )));
+            }
+            Ok(parsed.env)
+        }
+        Err(mark_err) => {
+            if !stdout.trim().is_empty() {
+                println!("{}", stdout.trim_end());
+            }
+            if !output.status.success() {
+                Err(Error::Resolve(format!(
+                    "env preloader shell exited with {} ({mark_err}): {}",
+                    output.status,
+                    stderr.trim()
+                )))
+            } else {
+                Err(mark_err)
+            }
+        }
+    }
 }
 
 /// Build the aux-vars file sourced by `prepare-env.sh`.
@@ -203,7 +227,14 @@ fn aux_vars(comp: &CompGlobals, mark: &str, have_login: bool) -> String {
             "__WM_FIRST_DESKTOP_NAME__={}",
             crate::util::sh_quote(first_desktop)
         ),
-        "__WM_DESKTOP_NAMES_EXCLUSIVE__=false".to_string(),
+        format!(
+            "__WM_DESKTOP_NAMES_EXCLUSIVE__={}",
+            if comp.cli_desktop_names_exclusive {
+                "true"
+            } else {
+                "false"
+            }
+        ),
         format!(
             "__LOAD_PROFILE__={}",
             if have_login { "true" } else { "false" }
@@ -322,5 +353,10 @@ mod tests {
         assert!(aux.contains("IN_UWSM_ENV_PRELOADER=true"));
         // OIFS value carries an embedded newline inside the quotes
         assert!(aux.contains("__OIFS__=\" \t\n\""));
+        assert!(aux.contains("__WM_DESKTOP_NAMES_EXCLUSIVE__=false"));
+
+        let mut excl = comp;
+        excl.cli_desktop_names_exclusive = true;
+        assert!(aux_vars(&excl, "deadbeef", true).contains("__WM_DESKTOP_NAMES_EXCLUSIVE__=true"));
     }
 }

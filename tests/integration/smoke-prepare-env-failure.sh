@@ -63,33 +63,22 @@ done
     || fail "journal never showed wayland-wm-env@'s prepare-env failure within 5s of 'wsmr start' returning"
 echo "PASS: journal confirms wayland-wm-env@ failed (prepare-env exited nonzero)"
 
-# NOTE: the broken env file's own stderr message ("simulating a broken user
-# env file") never reaches the journal, and this is worth flagging as its
-# own minor finding, not a bug in this test: `session::prepare::run_loader`
-# captures the loader shell's stdout/stderr via `Command::output()` (not
-# inherited), then calls `dump::parse_shell_dump(&stdout, mark)?` *before*
-# checking `output.status.success()`. Since the broken config file's `exit
-# 1` aborts the loader shell before it ever prints the closing random-mark
-# boundary, `parse_shell_dump` fails first with its own generic message
-# ("could not resolve env output mark ... not found in shell output" --
-# confirmed via a live run) and returns early via `?`, so the branch that
-# would have included `output.stderr` (and thus the real reason) in the
-# error is never reached. The unit still fails correctly and the whole
-# graph still tears itself down correctly (asserted below) -- only the
-# specific *diagnostic text* a real user would see for this failure mode is
-# less useful than it could be. Confirmed instead via the generic signal
-# that's actually reliable: the mark-resolution failure itself.
+# Both the loader shell's stderr ("simulating a broken user env file") and
+# the missing random-mark boundary should now reach the journal so users can
+# see why a broken env file aborted login.
 JOURNAL_OK=0
 for _ in $(seq 1 10); do
-    if journalctl --user -n 500 --no-pager 2>/dev/null | grep -qi "could not resolve env output mark"; then
+    SNAPSHOT="$(journalctl --user -n 500 --no-pager 2>/dev/null || true)"
+    if printf '%s\n' "$SNAPSHOT" | grep -qi "could not resolve env output mark" \
+        && printf '%s\n' "$SNAPSHOT" | grep -q "simulating a broken user env file"; then
         JOURNAL_OK=1
         break
     fi
     sleep 0.5
 done
 [ "$JOURNAL_OK" -eq 1 ] \
-    || fail "journal never showed the expected 'could not resolve env output mark' failure -- prepare-env may have failed for a different, unexpected reason"
-echo "PASS: prepare-env failed for the expected reason (the loader shell exited early, before printing its closing mark)"
+    || fail "journal never showed both the mark failure and the broken env file stderr"
+echo "PASS: prepare-env surfaced both the missing-mark error and the broken env file stderr"
 
 echo "== asserting the compositor's own unit never started (ordering held) =="
 if journalctl --user -n 500 --no-pager 2>/dev/null | grep -q "wayland-wm@.*\.service: Starting"; then
