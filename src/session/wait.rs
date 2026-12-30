@@ -27,8 +27,31 @@ pub fn settle_time() -> Duration {
     Duration::from_secs_f64(secs)
 }
 
+/// Source of activation-environment variable names for [`waitenv_with`].
+pub trait EnvVarProbe {
+    /// Return the filtered set of variable names currently present.
+    fn var_names(&self) -> Result<BTreeSet<String>>;
+}
+
+impl EnvVarProbe for SessionBus {
+    fn var_names(&self) -> Result<BTreeSet<String>> {
+        self.systemd_var_names()
+    }
+}
+
 /// Wait until all `varnames` appear in the systemd activation environment.
 pub fn waitenv(bus: &SessionBus, varnames: &[String], timeout: Duration) -> Result<()> {
+    waitenv_with(bus, varnames, timeout)
+}
+
+/// Core of [`waitenv`], parameterized over [`EnvVarProbe`] with adaptive
+/// polling backoff (20ms → 100ms → 250ms) so readiness is noticed promptly
+/// right after compositor startup without busy-waiting on long timeouts.
+pub fn waitenv_with(
+    probe: &impl EnvVarProbe,
+    varnames: &[String],
+    timeout: Duration,
+) -> Result<()> {
     let expected: BTreeSet<String> = varnames
         .iter()
         .filter(|n| filter::keep_name(n))
@@ -36,11 +59,12 @@ pub fn waitenv(bus: &SessionBus, varnames: &[String], timeout: Duration) -> Resu
         .collect();
     let start = Instant::now();
     loop {
-        let have: BTreeSet<String> = bus.systemd_vars()?.into_keys().collect();
+        let have = probe.var_names()?;
         if expected.is_subset(&have) {
             return Ok(());
         }
-        if start.elapsed() >= timeout {
+        let elapsed = start.elapsed();
+        if elapsed >= timeout {
             let missing: Vec<&String> = expected.difference(&have).collect();
             return Err(Error::Resolve(format!(
                 "timed out waiting for activation-env variables: {}",
@@ -51,7 +75,14 @@ pub fn waitenv(bus: &SessionBus, varnames: &[String], timeout: Duration) -> Resu
                     .join(", ")
             )));
         }
-        sleep(Duration::from_millis(500));
+        let step = if elapsed < Duration::from_secs(2) {
+            Duration::from_millis(20)
+        } else if elapsed < Duration::from_secs(10) {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_millis(250)
+        };
+        sleep(step.min(timeout.saturating_sub(elapsed)));
     }
 }
 
@@ -167,5 +198,62 @@ mod tests {
     #[test]
     fn waitpid_is_stub_off_linux() {
         assert!(waitpid(1).is_err());
+    }
+
+    struct FakeProbe {
+        snapshots: Vec<Vec<&'static str>>,
+        idx: std::cell::Cell<usize>,
+    }
+
+    impl EnvVarProbe for FakeProbe {
+        fn var_names(&self) -> Result<BTreeSet<String>> {
+            let i = self.idx.get();
+            let next = (i + 1).min(self.snapshots.len() - 1);
+            self.idx.set(next);
+            Ok(self.snapshots[i].iter().map(|s| (*s).to_string()).collect())
+        }
+    }
+
+    #[test]
+    fn waitenv_with_succeeds_immediately_when_present() {
+        let probe = FakeProbe {
+            snapshots: vec![vec!["WAYLAND_DISPLAY", "DISPLAY"]],
+            idx: std::cell::Cell::new(0),
+        };
+        waitenv_with(&probe, &["WAYLAND_DISPLAY".into()], Duration::from_secs(5)).unwrap();
+    }
+
+    #[test]
+    fn waitenv_with_polls_until_vars_appear() {
+        let probe = FakeProbe {
+            snapshots: vec![vec![], vec!["DISPLAY"], vec!["DISPLAY", "WAYLAND_DISPLAY"]],
+            idx: std::cell::Cell::new(0),
+        };
+        let start = Instant::now();
+        waitenv_with(
+            &probe,
+            &["WAYLAND_DISPLAY".into(), "DISPLAY".into()],
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(start.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn waitenv_with_timeout_names_missing_vars() {
+        let probe = FakeProbe {
+            snapshots: vec![vec!["WAYLAND_DISPLAY"]],
+            idx: std::cell::Cell::new(0),
+        };
+        let err = waitenv_with(
+            &probe,
+            &[
+                "WAYLAND_DISPLAY".into(),
+                "HYPRLAND_INSTANCE_SIGNATURE".into(),
+            ],
+            Duration::from_millis(50),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("HYPRLAND_INSTANCE_SIGNATURE"));
     }
 }

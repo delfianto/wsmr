@@ -67,7 +67,12 @@ impl Manifest {
 
     /// Atomically persist the manifest into `dir`.
     pub fn save(&self, dir: &Path) -> Result<()> {
-        fsutil::atomic_write(dir, MANIFEST_NAME, &self.render())
+        self.save_with(dir, fsutil::Durability::Durable)
+    }
+
+    /// Atomically persist the manifest into `dir` with explicit [`fsutil::Durability`].
+    pub fn save_with(&self, dir: &Path, durability: fsutil::Durability) -> Result<()> {
+        fsutil::atomic_write_with(dir, MANIFEST_NAME, &self.render(), durability)
     }
 
     /// Whether `relname`'s recorded fingerprint matches `disk_content` — the

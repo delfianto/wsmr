@@ -679,47 +679,88 @@ impl StateOps for SessionBus {
     }
 }
 
-impl SystemBus {
-    fn unit_active_state(&self, unit: &str) -> Result<Option<String>> {
-        block_on(async {
-            let path = match self.systemd.get_unit(unit).await {
-                Ok(path) => path,
-                Err(error) if is_no_such_unit(&error) => return Ok(None),
-                Err(error) => return Err(error.into()),
-            };
-            let proxy = SystemdUnitProxy::builder(&self.conn)
-                .path(path)
-                .cache_properties(CacheProperties::No)
-                .build()
-                .await?;
-            Ok(Some(proxy.active_state().await?))
-        })
+/// D-Bus operations needed to wait on a systemd unit without blocking when no
+/// job is queued for it. `SystemBus` is the production implementation; tests
+/// inject a fake.
+pub trait UnitWaitOps {
+    /// Whether `unit` currently has an `ActiveState` in `states`.
+    fn unit_in_states(&self, unit: &str, states: &[&str]) -> Result<bool>;
+    /// Whether a matching `start` (`want_active`) or `stop` job is queued.
+    fn unit_job_queued(&self, unit: &str, want_active: bool) -> Result<bool>;
+}
+
+impl UnitWaitOps for SystemBus {
+    fn unit_in_states(&self, unit: &str, states: &[&str]) -> Result<bool> {
+        let states_vec = states.iter().map(|s| (*s).to_string()).collect();
+        let units = block_on(
+            self.systemd
+                .list_units_by_patterns(states_vec, vec![unit.to_string()]),
+        )?;
+        Ok(!units.is_empty())
     }
 
-    /// Poll a system unit until its `ActiveState` is in `states`, or until the
-    /// timeout elapses.
-    pub fn wait_for_unit(&self, unit: &str, states: &[&str], timeout: Duration) -> Result<bool> {
-        let start = Instant::now();
-        loop {
-            if let Some(state) = self.unit_active_state(unit)?
-                && states.contains(&state.as_str())
-            {
-                return Ok(true);
-            }
-            if start.elapsed() >= timeout {
-                return Ok(false);
-            }
-            sleep(Duration::from_millis(500));
-        }
+    fn unit_job_queued(&self, unit: &str, want_active: bool) -> Result<bool> {
+        let want_job = if want_active { "start" } else { "stop" };
+        let jobs = block_on(self.systemd.list_jobs())?;
+        Ok(jobs
+            .iter()
+            .any(|j| j.unit == unit && j.job_type == want_job))
     }
 }
 
-/// Whether `e` is systemd's own "no such unit" application error
-/// (`org.freedesktop.systemd1.NoSuchUnit`), as opposed to a D-Bus transport
-/// or authentication failure that happens to occur on the same call. Only
-/// the former is safe to read as "the unit doesn't exist".
-fn is_no_such_unit(e: &zbus::Error) -> bool {
-    matches!(e, zbus::Error::MethodError(name, ..) if name.as_str() == "org.freedesktop.systemd1.NoSuchUnit")
+impl SystemBus {
+    /// Poll a system unit until its `ActiveState` is in `states`, it has no
+    /// matching queued job (returning `false` immediately, matching upstream
+    /// `uwsm`), or until `timeout` elapses.
+    pub fn wait_for_unit(&self, unit: &str, states: &[&str], timeout: Duration) -> Result<bool> {
+        wait_for_unit_with(self, unit, states, timeout, false)
+    }
+
+    /// Same as [`Self::wait_for_unit`], suppressing queue-wait progress messages
+    /// when `quiet` is `true`.
+    pub fn wait_for_unit_quiet(
+        &self,
+        unit: &str,
+        states: &[&str],
+        timeout: Duration,
+        quiet: bool,
+    ) -> Result<bool> {
+        wait_for_unit_with(self, unit, states, timeout, quiet)
+    }
+}
+
+/// Core of [`SystemBus::wait_for_unit`], parameterized over [`UnitWaitOps`] for
+/// deterministic unit tests.
+pub fn wait_for_unit_with(
+    ops: &impl UnitWaitOps,
+    unit: &str,
+    states: &[&str],
+    timeout: Duration,
+    quiet: bool,
+) -> Result<bool> {
+    if ops.unit_in_states(unit, states)? {
+        return Ok(true);
+    }
+    if timeout.is_zero() {
+        return Ok(false);
+    }
+    let want_active = states.iter().any(|s| matches!(*s, "active" | "activating"));
+    let start = Instant::now();
+    let mut announced = false;
+    while start.elapsed() < timeout {
+        if !ops.unit_job_queued(unit, want_active)? {
+            break;
+        }
+        if !announced && !quiet {
+            announced = true;
+            let msg = format!("{unit} is queued, waiting up to {}s...", timeout.as_secs());
+            eprintln!("wsmr: {msg}");
+            crate::session::log_notice_to_journal(&format!("wsmr: {msg}"));
+        }
+        let remaining = timeout.saturating_sub(start.elapsed());
+        sleep(Duration::from_millis(100).min(remaining));
+    }
+    ops.unit_in_states(unit, states)
 }
 
 /// Extract the compositor ID from a `wayland-wm@<id>.service` unit name.
@@ -865,5 +906,104 @@ mod tests {
         };
         let err = unset_systemd_vars_with(&ops, &[]).unwrap_err();
         assert!(matches!(err, Error::Dbus(_)));
+    }
+
+    struct FakeWaitOps {
+        active_at_poll: Option<usize>,
+        queued_polls: usize,
+        polls: std::cell::Cell<usize>,
+    }
+
+    impl UnitWaitOps for FakeWaitOps {
+        fn unit_in_states(&self, _unit: &str, _states: &[&str]) -> Result<bool> {
+            let p = self.polls.get();
+            Ok(self.active_at_poll.is_some_and(|at| p >= at))
+        }
+
+        fn unit_job_queued(&self, _unit: &str, _want_active: bool) -> Result<bool> {
+            let p = self.polls.get();
+            self.polls.set(p + 1);
+            Ok(p < self.queued_polls)
+        }
+    }
+
+    #[test]
+    fn wait_for_unit_with_returns_true_immediately_when_active() {
+        let ops = FakeWaitOps {
+            active_at_poll: Some(0),
+            queued_polls: 0,
+            polls: std::cell::Cell::new(0),
+        };
+        assert!(
+            wait_for_unit_with(
+                &ops,
+                "graphical.target",
+                &["active", "activating"],
+                Duration::from_secs(60),
+                true
+            )
+            .unwrap()
+        );
+        assert_eq!(ops.polls.get(), 0);
+    }
+
+    #[test]
+    fn wait_for_unit_with_breaks_immediately_when_unqueued() {
+        let ops = FakeWaitOps {
+            active_at_poll: None,
+            queued_polls: 0,
+            polls: std::cell::Cell::new(0),
+        };
+        let start = Instant::now();
+        assert!(
+            !wait_for_unit_with(
+                &ops,
+                "graphical.target",
+                &["active", "activating"],
+                Duration::from_secs(60),
+                true
+            )
+            .unwrap()
+        );
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(ops.polls.get(), 1);
+    }
+
+    #[test]
+    fn wait_for_unit_with_waits_for_queued_unit_to_finish() {
+        let ops = FakeWaitOps {
+            active_at_poll: Some(2),
+            queued_polls: 2,
+            polls: std::cell::Cell::new(0),
+        };
+        assert!(
+            wait_for_unit_with(
+                &ops,
+                "graphical.target",
+                &["active", "activating"],
+                Duration::from_secs(5),
+                true
+            )
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn wait_for_unit_with_times_out_when_still_queued() {
+        let ops = FakeWaitOps {
+            active_at_poll: None,
+            queued_polls: 100,
+            polls: std::cell::Cell::new(0),
+        };
+        assert!(
+            !wait_for_unit_with(
+                &ops,
+                "graphical.target",
+                &["active", "activating"],
+                Duration::from_millis(120),
+                true
+            )
+            .unwrap()
+        );
     }
 }

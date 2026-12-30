@@ -62,11 +62,22 @@ struct Applied {
     previous: Option<String>,
 }
 
-fn rollback(dir: &Path, applied: &[Applied]) {
+fn dir_durability(dir: &Path) -> fsutil::Durability {
+    if xdg::runtime_dir()
+        .ok()
+        .is_some_and(|rt| dir.starts_with(rt))
+    {
+        fsutil::Durability::Volatile
+    } else {
+        fsutil::Durability::Durable
+    }
+}
+
+fn rollback(dir: &Path, applied: &[Applied], durability: fsutil::Durability) {
     for a in applied.iter().rev() {
         match &a.previous {
             Some(content) => {
-                let _ = fsutil::atomic_write(dir, &a.relname, content);
+                let _ = fsutil::atomic_write_with(dir, &a.relname, content, durability);
             }
             None => {
                 let _ = std::fs::remove_file(dir.join(&a.relname));
@@ -97,19 +108,19 @@ pub fn apply_generate(dir: &Path, plan: GenerationPlan) -> Result<GenOutcome> {
         return Err(conflict_error(dir, &plan.conflicts));
     }
 
+    let durability = dir_durability(dir);
     let mut manifest = plan.manifest;
     let mut applied: Vec<Applied> = Vec::new();
     let mut out = GenOutcome::default();
 
     for w in &plan.writes {
-        let previous = std::fs::read_to_string(dir.join(&w.relname)).ok();
-        if let Err(e) = fsutil::atomic_write(dir, &w.relname, &w.content) {
-            rollback(dir, &applied);
+        if let Err(e) = fsutil::atomic_write_with(dir, &w.relname, &w.content, durability) {
+            rollback(dir, &applied, durability);
             return Err(e);
         }
         applied.push(Applied {
             relname: w.relname.clone(),
-            previous,
+            previous: w.previous.clone(),
         });
         manifest.record(&w.relname, &w.content);
         out.changed = true;
@@ -118,18 +129,17 @@ pub fn apply_generate(dir: &Path, plan: GenerationPlan) -> Result<GenOutcome> {
 
     for r in &plan.removes {
         let path = dir.join(&r.relname);
-        let previous = std::fs::read_to_string(&path).ok();
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
-                rollback(dir, &applied);
+                rollback(dir, &applied, durability);
                 return Err(Error::io(&path, e));
             }
         }
         applied.push(Applied {
             relname: r.relname.clone(),
-            previous,
+            previous: r.previous.clone(),
         });
         manifest.forget(&r.relname);
         remove_empty_parent(dir, &path);
@@ -138,7 +148,7 @@ pub fn apply_generate(dir: &Path, plan: GenerationPlan) -> Result<GenOutcome> {
     }
 
     if out.changed {
-        manifest.save(dir)?;
+        manifest.save_with(dir, durability)?;
     }
     Ok(out)
 }
@@ -151,24 +161,24 @@ pub fn apply_generate(dir: &Path, plan: GenerationPlan) -> Result<GenOutcome> {
 /// and dropped from the manifest so a stale/drifted entry can't keep coming
 /// back as a false conflict.
 pub fn apply_removal(dir: &Path, plan: RemovalPlan) -> Result<GenOutcome> {
+    let durability = dir_durability(dir);
     let mut manifest = plan.manifest;
     let mut applied: Vec<Applied> = Vec::new();
     let mut out = GenOutcome::default();
 
     for r in &plan.removes {
         let path = dir.join(&r.relname);
-        let previous = std::fs::read_to_string(&path).ok();
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
-                rollback(dir, &applied);
+                rollback(dir, &applied, durability);
                 return Err(Error::io(&path, e));
             }
         }
         applied.push(Applied {
             relname: r.relname.clone(),
-            previous,
+            previous: r.previous.clone(),
         });
         manifest.forget(&r.relname);
         remove_empty_parent(dir, &path);
@@ -181,7 +191,7 @@ pub fn apply_removal(dir: &Path, plan: RemovalPlan) -> Result<GenOutcome> {
     }
 
     if out.changed || !plan.skipped.is_empty() {
-        manifest.save(dir)?;
+        manifest.save_with(dir, durability)?;
     }
     Ok(out)
 }

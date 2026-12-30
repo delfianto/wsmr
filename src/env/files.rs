@@ -51,7 +51,11 @@ pub fn serialize_env(env: &BTreeMap<String, String>, sep: Sep) -> String {
 /// Write `env` to `path` atomically (temp file + rename), creating parent
 /// directories as needed, so a reader never observes a truncated file.
 pub fn save_env(path: &Path, env: &BTreeMap<String, String>, sep: Sep) -> Result<()> {
-    crate::util::fsutil::atomic_write_path(path, &serialize_env(env, sep))
+    crate::util::fsutil::atomic_write_path_with(
+        path,
+        &serialize_env(env, sep),
+        crate::util::fsutil::Durability::Volatile,
+    )
 }
 
 /// Parse NUL-separated `KEY=VALUE` data, dropping invalid names. Each chunk is
@@ -121,7 +125,11 @@ pub fn write_cleanup_entries(path: &Path, entries: &BTreeSet<CleanupEntry>) -> R
         body.push_str(&e.name);
         body.push('\n');
     }
-    crate::util::fsutil::atomic_write_path(path, &body)
+    crate::util::fsutil::atomic_write_path_with(
+        path,
+        &body,
+        crate::util::fsutil::Durability::Volatile,
+    )
 }
 
 #[cfg(test)]

@@ -22,9 +22,29 @@ pub fn extract(name: &str) -> Result<PathBuf> {
     let dir = xdg::runtime_dir()?.join("wsmr").join("libexec");
     std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
     let path = dir.join(name);
+    if is_up_to_date(&path, body) {
+        return Ok(path);
+    }
     std::fs::write(&path, body).map_err(|e| Error::io(&path, e))?;
     set_executable(&path)?;
     Ok(path)
+}
+
+fn is_up_to_date(path: &Path, expected: &str) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o777 != 0o755 {
+            return false;
+        }
+    }
+    std::fs::read_to_string(path).ok().as_deref() == Some(expected)
 }
 
 #[cfg(unix)]
@@ -47,5 +67,24 @@ mod tests {
     fn embedded_scripts_present() {
         assert!(PREPARE_ENV_SH.contains("__RANDOM_MARK__"));
         assert!(SIGNAL_HANDLER_SH.contains("systemctl --user"));
+    }
+
+    #[test]
+    fn extract_is_idempotent_and_overwrites_drift() {
+        let td = crate::testutil::TempDir::new("helpers");
+        crate::testutil::with_env(
+            &[("XDG_RUNTIME_DIR", Some(td.path().to_str().unwrap()))],
+            || {
+                let p = extract("signal-handler.sh").unwrap();
+                assert!(is_up_to_date(&p, SIGNAL_HANDLER_SH));
+                let p2 = extract("signal-handler.sh").unwrap();
+                assert_eq!(p, p2);
+
+                std::fs::write(&p, "drifted").unwrap();
+                assert!(!is_up_to_date(&p, SIGNAL_HANDLER_SH));
+                extract("signal-handler.sh").unwrap();
+                assert!(is_up_to_date(&p, SIGNAL_HANDLER_SH));
+            },
+        );
     }
 }

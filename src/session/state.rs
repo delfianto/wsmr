@@ -94,7 +94,11 @@ pub fn begin_generation(bus: &impl StateOps, pre: &BTreeMap<String, String>) -> 
     restore_and_clear_locked(bus)?;
 
     let id = new_generation_id();
-    fsutil::atomic_write_path(&generation_path()?, &format!("{id}\n"))?;
+    fsutil::atomic_write_path_with(
+        &generation_path()?,
+        &format!("{id}\n"),
+        fsutil::Durability::Volatile,
+    )?;
     files::save_env(&env_pre_path()?, pre, files::Sep::Nul)?;
     files::write_cleanup_entries(&cleanup_path()?, &BTreeSet::new())?;
     Ok(id)

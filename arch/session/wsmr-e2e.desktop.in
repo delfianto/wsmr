@@ -13,7 +13,7 @@
 [Desktop Entry]
 Name=Hyprland (wsmr E2E)
 Comment=wsmr disposable-user integration test harness — do not select for a daily desktop
-Exec=@WSMR_BIN@ start -e -D Hyprland hyprland.desktop
+Exec=@WSMR_BIN@ start -g -1 -e -D Hyprland hyprland.desktop
 TryExec=@WSMR_BIN@
 DesktopNames=Hyprland
 Type=Application

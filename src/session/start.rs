@@ -182,11 +182,11 @@ fn gst_gate(gate: GstGate) -> Result<()> {
             "system has not reached graphical.target; aborting".into(),
         ));
     }
-    eprintln!(
-        "wsmr: system has not reached graphical.target. It might be a good idea to check the \
-         default system target, or screen for this with \"wsmr check may-start\". Continuing in \
-         5 seconds..."
-    );
+    let msg = "wsmr: system has not reached graphical.target. It might be a good idea to check the \
+               default system target, or screen for this with \"wsmr check may-start\". Continuing in \
+               5 seconds...";
+    eprintln!("{msg}");
+    crate::session::log_notice_to_journal(msg);
     std::thread::sleep(Duration::from_secs(5));
     Ok(())
 }

@@ -19,6 +19,9 @@ pub struct PlannedWrite {
     pub relname: String,
     /// Full intended content.
     pub content: String,
+    /// Prior content read during planning, carried forward so `apply_generate`
+    /// can roll back without re-reading every file from disk.
+    pub(super) previous: Option<String>,
 }
 
 /// One file wsmr intends to remove.
@@ -26,6 +29,8 @@ pub struct PlannedWrite {
 pub struct PlannedRemove {
     /// Path relative to the rung directory.
     pub relname: String,
+    /// Prior content read during planning, carried forward for rollback.
+    pub(super) previous: Option<String>,
 }
 
 /// A destination wsmr wanted to touch but doesn't verifiably own, so the
@@ -154,6 +159,7 @@ fn classify_write(
             plan.writes.push(PlannedWrite {
                 relname: relname.to_string(),
                 content,
+                previous: None,
             });
         }
         Err(e) => return Err(Error::io(&path, e)),
@@ -166,6 +172,7 @@ fn classify_write(
                 plan.writes.push(PlannedWrite {
                     relname: relname.to_string(),
                     content,
+                    previous: Some(existing),
                 });
             } else {
                 plan.conflicts.push(Conflict {
@@ -195,6 +202,7 @@ fn classify_dropin(
         (None, Some(content)) => plan.writes.push(PlannedWrite {
             relname: relname.to_string(),
             content,
+            previous: None,
         }),
         (None, None) => {}
         (Some(existing), Some(content)) => {
@@ -204,6 +212,7 @@ fn classify_dropin(
                 plan.writes.push(PlannedWrite {
                     relname: relname.to_string(),
                     content,
+                    previous: Some(existing),
                 });
             } else if reclaim_stale {
                 // Foreign content at a path only a session manager would ever
@@ -216,6 +225,7 @@ fn classify_dropin(
                 plan.writes.push(PlannedWrite {
                     relname: relname.to_string(),
                     content,
+                    previous: Some(existing),
                 });
             } else {
                 plan.conflicts.push(Conflict {
@@ -228,6 +238,7 @@ fn classify_dropin(
             if plan.manifest.verify(relname, &existing) {
                 plan.removes.push(PlannedRemove {
                     relname: relname.to_string(),
+                    previous: Some(existing),
                 });
             }
             // Else: a foreign file occupies a path wsmr would otherwise
@@ -276,7 +287,10 @@ pub fn plan_remove_all(dir: &Path, marks: Option<&[String]>) -> Result<RemovalPl
         match std::fs::read_to_string(&path) {
             Ok(existing) => {
                 if plan.manifest.verify(&relname, &existing) {
-                    plan.removes.push(PlannedRemove { relname });
+                    plan.removes.push(PlannedRemove {
+                        relname,
+                        previous: Some(existing),
+                    });
                 } else {
                     plan.skipped.push(Conflict {
                         relname,
@@ -286,7 +300,10 @@ pub fn plan_remove_all(dir: &Path, marks: Option<&[String]>) -> Result<RemovalPl
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // Already gone; still forget it so cleanup is idempotent.
-                plan.removes.push(PlannedRemove { relname });
+                plan.removes.push(PlannedRemove {
+                    relname,
+                    previous: None,
+                });
             }
             Err(e) => return Err(Error::io(&path, e)),
         }

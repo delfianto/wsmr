@@ -9,7 +9,7 @@
 [Desktop Entry]
 Name=Hyprland (wsmr-managed)
 Comment=An intelligent dynamic tiling Wayland compositor
-Exec=/usr/bin/wsmr start -e -D Hyprland hyprland.desktop
+Exec=/usr/bin/wsmr start -g -1 -e -D Hyprland hyprland.desktop
 TryExec=/usr/bin/wsmr
 DesktopNames=Hyprland
 Type=Application
