@@ -170,7 +170,7 @@ fn restore_and_clear_locked(bus: &impl StateOps) -> Result<()> {
 
     let env_pre = files::load_env(&pre_p)?;
     let pre_names: BTreeSet<String> = env_pre.keys().cloned().collect();
-    let systemd_names: BTreeSet<String> = bus.systemd_vars()?.into_keys().collect();
+    let systemd_names = bus.systemd_var_names()?;
 
     let mut to_unset = listed;
     for v in varnames::always_cleanup() {

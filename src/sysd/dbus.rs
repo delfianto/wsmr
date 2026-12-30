@@ -8,9 +8,11 @@
 
 use crate::error::{Error, Result};
 use crate::filter;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::OnceLock;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+use zbus::proxy::CacheProperties;
 use zbus::{Connection, OwnedObjectPath, OwnedVariant, Type, block_on, proxy};
 
 use serde::Deserialize;
@@ -80,6 +82,8 @@ pub struct SessionInfo {
 pub trait SystemdManager {
     /// Reload the manager configuration.
     fn reload(&self) -> zbus::Result<()>;
+    /// Start a unit, returning the queued job path.
+    fn start_unit(&self, name: &str, mode: &str) -> zbus::Result<OwnedObjectPath>;
     /// Get a unit's object path by name.
     fn get_unit(&self, name: &str) -> zbus::Result<OwnedObjectPath>;
     /// Stop a unit, returning the queued job path.
@@ -97,8 +101,20 @@ pub trait SystemdManager {
     /// List queued jobs.
     fn list_jobs(&self) -> zbus::Result<Vec<JobInfo>>;
     /// The manager activation environment (`KEY=VALUE` array).
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "false"))]
     fn environment(&self) -> zbus::Result<Vec<String>>;
+    /// Default stdout setting for services.
+    #[zbus(
+        property(emits_changed_signal = "false"),
+        name = "DefaultStandardOutput"
+    )]
+    fn default_standard_output(&self) -> zbus::Result<String>;
+    /// Default stderr setting for services.
+    #[zbus(
+        property(emits_changed_signal = "false"),
+        name = "DefaultStandardError"
+    )]
+    fn default_standard_error(&self) -> zbus::Result<String>;
 }
 
 #[proxy(
@@ -107,10 +123,10 @@ pub trait SystemdManager {
 )]
 pub trait SystemdUnit {
     /// Unit id (e.g. `dbus-broker.service`).
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "false"))]
     fn id(&self) -> zbus::Result<String>;
     /// Active state (active/inactive/activating/…).
-    #[zbus(property, name = "ActiveState")]
+    #[zbus(property(emits_changed_signal = "false"), name = "ActiveState")]
     fn active_state(&self) -> zbus::Result<String>;
 }
 
@@ -120,10 +136,10 @@ pub trait SystemdUnit {
 )]
 pub trait SystemdService {
     /// Who may send readiness notifications (`all`/`exec`/`main`/`none`).
-    #[zbus(property, name = "NotifyAccess")]
+    #[zbus(property(emits_changed_signal = "false"), name = "NotifyAccess")]
     fn notify_access(&self) -> zbus::Result<String>;
     /// Start timeout in microseconds.
-    #[zbus(property, name = "TimeoutStartUSec")]
+    #[zbus(property(emits_changed_signal = "false"), name = "TimeoutStartUSec")]
     fn timeout_start_usec(&self) -> zbus::Result<u64>;
 }
 
@@ -145,13 +161,13 @@ pub trait LogindManager {
 )]
 pub trait LogindSession {
     /// Virtual terminal number.
-    #[zbus(property, name = "VTNr")]
+    #[zbus(property(emits_changed_signal = "false"), name = "VTNr")]
     fn vtnr(&self) -> zbus::Result<u32>;
     /// Session leader PID.
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "false"))]
     fn leader(&self) -> zbus::Result<u32>;
     /// Whether the session is remote (not local).
-    #[zbus(property, name = "Remote")]
+    #[zbus(property(emits_changed_signal = "false"), name = "Remote")]
     fn remote(&self) -> zbus::Result<bool>;
 }
 
@@ -189,24 +205,34 @@ pub trait Notifications {
 /// surface.
 pub struct SessionBus {
     conn: Connection,
+    manager: SystemdManagerProxy<'static>,
+    dbus_broker: OnceLock<bool>,
 }
 
 impl SessionBus {
-    /// Connect to the session bus.
+    /// Connect to the session bus and build a reusable systemd manager proxy
+    /// with property caching disabled (avoiding `GetAll` storms on single-
+    /// property reads).
     pub fn connect() -> Result<Self> {
+        let (conn, manager) = block_on(async {
+            let conn = Connection::session().await?;
+            let manager = SystemdManagerProxy::builder(&conn)
+                .cache_properties(CacheProperties::No)
+                .build()
+                .await?;
+            Ok::<_, zbus::Error>((conn, manager))
+        })?;
         Ok(Self {
-            conn: block_on(Connection::session())?,
+            conn,
+            manager,
+            dbus_broker: OnceLock::new(),
         })
-    }
-
-    async fn manager(&self) -> zbus::Result<SystemdManagerProxy<'_>> {
-        SystemdManagerProxy::new(&self.conn).await
     }
 
     /// Read the systemd activation environment, filtered to valid names.
     pub fn systemd_vars(&self) -> Result<BTreeMap<String, String>> {
         let mut map = BTreeMap::new();
-        let assignments = block_on(async { self.manager().await?.environment().await })?;
+        let assignments = block_on(self.manager.environment())?;
         for assignment in assignments {
             if let Some((k, v)) = assignment.split_once('=')
                 && filter::keep_name(k)
@@ -217,17 +243,49 @@ impl SessionBus {
         Ok(map)
     }
 
+    /// Read only the names present in the systemd activation environment,
+    /// filtered to valid names, without allocating value strings.
+    pub fn systemd_var_names(&self) -> Result<BTreeSet<String>> {
+        let mut names = BTreeSet::new();
+        let assignments = block_on(self.manager.environment())?;
+        for assignment in assignments {
+            if let Some((k, _)) = assignment.split_once('=')
+                && filter::keep_name(k)
+            {
+                names.insert(k.to_string());
+            }
+        }
+        Ok(names)
+    }
+
+    /// Read `(DefaultStandardOutput, DefaultStandardError)` from systemd.
+    pub fn default_stdio(&self) -> Result<(String, String)> {
+        block_on(async {
+            let out = self.manager.default_standard_output().await?;
+            let err = self.manager.default_standard_error().await?;
+            Ok::<_, zbus::Error>((out, err))
+        })
+        .map_err(Into::into)
+    }
+
     /// Whether the running D-Bus daemon is `dbus-broker` (which shares the
     /// systemd activation environment, so the separate D-Bus update is skipped).
+    /// Cached per connection after the first successful query.
     pub fn is_dbus_broker(&self) -> Result<bool> {
-        block_on(async {
-            let path = self.manager().await?.get_unit("dbus.service").await?;
+        if let Some(&cached) = self.dbus_broker.get() {
+            return Ok(cached);
+        }
+        let is_broker = block_on(async {
+            let path = self.manager.get_unit("dbus.service").await?;
             let unit = SystemdUnitProxy::builder(&self.conn)
                 .path(path)
+                .cache_properties(CacheProperties::No)
                 .build()
                 .await?;
-            Ok(unit.id().await? == "dbus-broker.service")
-        })
+            Ok::<_, zbus::Error>(unit.id().await? == "dbus-broker.service")
+        })?;
+        let _ = self.dbus_broker.set(is_broker);
+        Ok(is_broker)
     }
 
     /// Export variables to systemd and, for classic dbus-daemon, the D-Bus
@@ -261,7 +319,7 @@ impl SessionBus {
 
     /// Reload the systemd user manager.
     pub fn reload(&self) -> Result<()> {
-        block_on(async { self.manager().await?.reload().await })?;
+        block_on(self.manager.reload())?;
         Ok(())
     }
 
@@ -273,30 +331,47 @@ impl SessionBus {
     ) -> Result<Vec<UnitInfo>> {
         let states = states.iter().map(|s| s.to_string()).collect();
         let patterns = patterns.iter().map(|s| s.to_string()).collect();
-        Ok(block_on(async {
-            self.manager()
-                .await?
-                .list_units_by_patterns(states, patterns)
-                .await
-        })?)
+        Ok(block_on(
+            self.manager.list_units_by_patterns(states, patterns),
+        )?)
+    }
+
+    /// Start a unit, returning the queued job path.
+    pub fn start_unit(&self, name: &str, mode: &str) -> Result<OwnedObjectPath> {
+        Ok(block_on(self.manager.start_unit(name, mode))?)
+    }
+
+    /// Start a unit with `"replace"` mode, wait for its job to complete, and
+    /// confirm it is active or activating.
+    pub fn start_unit_and_wait(&self, name: &str, timeout: Duration) -> Result<()> {
+        let job = self.start_unit(name, "replace")?;
+        self.wait_for_job(&job, name, timeout)?;
+        if self
+            .list_units_by_patterns(&["active", "activating"], &[name])?
+            .is_empty()
+        {
+            return Err(Error::Resolve(format!("failed to start {name}")));
+        }
+        Ok(())
     }
 
     /// Stop a unit, returning the queued job path.
     pub fn stop_unit(&self, name: &str, mode: &str) -> Result<OwnedObjectPath> {
-        Ok(block_on(async {
-            self.manager().await?.stop_unit(name, mode).await
-        })?)
+        Ok(block_on(self.manager.stop_unit(name, mode))?)
     }
 
     /// List queued jobs.
     pub fn list_jobs(&self) -> Result<Vec<JobInfo>> {
-        Ok(block_on(async { self.manager().await?.list_jobs().await })?)
+        Ok(block_on(self.manager.list_jobs())?)
     }
 
     /// Post a simple desktop notification.
     pub fn notify(&self, summary: &str, body: &str) -> Result<u32> {
         Ok(block_on(async {
-            let proxy = NotificationsProxy::new(&self.conn).await?;
+            let proxy = NotificationsProxy::builder(&self.conn)
+                .cache_properties(CacheProperties::No)
+                .build()
+                .await?;
             proxy
                 .notify(
                     "wsmr",
@@ -313,9 +388,10 @@ impl SessionBus {
     }
 
     async fn service(&self, unit: &str) -> zbus::Result<SystemdServiceProxy<'_>> {
-        let path = self.manager().await?.get_unit(unit).await?;
+        let path = self.manager.get_unit(unit).await?;
         SystemdServiceProxy::builder(&self.conn)
             .path(path)
+            .cache_properties(CacheProperties::No)
             .build()
             .await
     }
@@ -349,49 +425,66 @@ impl SessionBus {
     ///
     /// Polling `ListJobs` also handles jobs that finish before this wait starts.
     pub fn wait_for_job(&self, job: &OwnedObjectPath, unit: &str, timeout: Duration) -> Result<()> {
+        const STEPS_MS: &[u64] = &[5, 10, 25, 50, 100];
         let start = Instant::now();
+        let mut step_idx = 0usize;
         loop {
             if !self.list_jobs()?.iter().any(|j| &j.job_path == job) {
                 return Ok(());
             }
-            if start.elapsed() >= timeout {
+            let elapsed = start.elapsed();
+            if elapsed >= timeout {
                 return Err(Error::Resolve(format!(
                     "timed out after {timeout:?} waiting for {unit}'s systemd job to complete"
                 )));
             }
-            sleep(Duration::from_millis(100));
+            let step = Duration::from_millis(STEPS_MS[step_idx]);
+            step_idx = (step_idx + 1).min(STEPS_MS.len() - 1);
+            sleep(step.min(timeout.saturating_sub(elapsed)));
         }
     }
 }
 
-/// Connection to the **system** bus with the logind surface.
+/// Connection to the **system** bus with the logind and systemd-system surface.
 pub struct SystemBus {
     conn: Connection,
+    logind: LogindManagerProxy<'static>,
+    systemd: SystemdManagerProxy<'static>,
 }
 
 impl SystemBus {
-    /// Connect to the system bus.
+    /// Connect to the system bus and build reusable logind and systemd proxies
+    /// with property caching disabled.
     pub fn connect() -> Result<Self> {
+        let (conn, logind, systemd) = block_on(async {
+            let conn = Connection::system().await?;
+            let logind = LogindManagerProxy::builder(&conn)
+                .cache_properties(CacheProperties::No)
+                .build()
+                .await?;
+            let systemd = SystemdManagerProxy::builder(&conn)
+                .cache_properties(CacheProperties::No)
+                .build()
+                .await?;
+            Ok::<_, zbus::Error>((conn, logind, systemd))
+        })?;
         Ok(Self {
-            conn: block_on(Connection::system())?,
+            conn,
+            logind,
+            systemd,
         })
-    }
-
-    async fn manager(&self) -> zbus::Result<LogindManagerProxy<'_>> {
-        LogindManagerProxy::new(&self.conn).await
     }
 
     /// List login sessions.
     pub fn list_sessions(&self) -> Result<Vec<SessionInfo>> {
-        Ok(block_on(async {
-            self.manager().await?.list_sessions().await
-        })?)
+        Ok(block_on(self.logind.list_sessions())?)
     }
 
     async fn session(&self, id: &str) -> zbus::Result<LogindSessionProxy<'_>> {
-        let path = self.manager().await?.get_session(id).await?;
+        let path = self.logind.get_session(id).await?;
         LogindSessionProxy::builder(&self.conn)
             .path(path)
+            .cache_properties(CacheProperties::No)
             .build()
             .await
     }
@@ -454,6 +547,8 @@ pub trait SessionOps {
     fn list_units_by_patterns(&self, states: &[&str], patterns: &[&str]) -> Result<Vec<UnitInfo>>;
     /// Same contract as [`SessionBus::reload`].
     fn reload(&self) -> Result<()>;
+    /// Start `wayland-session-bindpid@<pid>.service` and wait until it is running.
+    fn start_bindpid(&self, pid: u32) -> Result<()>;
 }
 
 impl SessionOps for SessionBus {
@@ -462,6 +557,12 @@ impl SessionOps for SessionBus {
     }
     fn reload(&self) -> Result<()> {
         SessionBus::reload(self)
+    }
+    fn start_bindpid(&self, pid: u32) -> Result<()> {
+        self.start_unit_and_wait(
+            &format!("wayland-session-bindpid@{pid}.service"),
+            Duration::from_secs(10),
+        )
     }
 }
 
@@ -482,17 +583,19 @@ pub trait EnvUpdateOps {
 
 impl EnvUpdateOps for SessionBus {
     fn set_environment(&self, assignments: Vec<String>) -> zbus::Result<()> {
-        block_on(async { self.manager().await?.set_environment(assignments).await })
+        block_on(self.manager.set_environment(assignments))
     }
     fn unset_environment(&self, names: Vec<String>) -> zbus::Result<()> {
-        block_on(async { self.manager().await?.unset_environment(names).await })
+        block_on(self.manager.unset_environment(names))
     }
     fn is_dbus_broker(&self) -> Result<bool> {
         SessionBus::is_dbus_broker(self)
     }
     fn update_activation_environment(&self, env: HashMap<String, String>) -> zbus::Result<()> {
         block_on(async {
-            DBusDaemonProxy::new(&self.conn)
+            DBusDaemonProxy::builder(&self.conn)
+                .cache_properties(CacheProperties::No)
+                .build()
                 .await?
                 .update_activation_environment(env)
                 .await
@@ -551,6 +654,10 @@ fn unset_systemd_vars_with(ops: &impl EnvUpdateOps, names: &[String]) -> Result<
 pub trait StateOps {
     /// Same contract as [`SessionBus::systemd_vars`].
     fn systemd_vars(&self) -> Result<BTreeMap<String, String>>;
+    /// Same contract as [`SessionBus::systemd_var_names`].
+    fn systemd_var_names(&self) -> Result<BTreeSet<String>> {
+        Ok(self.systemd_vars()?.into_keys().collect())
+    }
     /// Same contract as [`SessionBus::set_systemd_vars`].
     fn set_systemd_vars(&self, vars: &BTreeMap<String, String>) -> Result<()>;
     /// Same contract as [`SessionBus::unset_systemd_vars`].
@@ -560,6 +667,9 @@ pub trait StateOps {
 impl StateOps for SessionBus {
     fn systemd_vars(&self) -> Result<BTreeMap<String, String>> {
         SessionBus::systemd_vars(self)
+    }
+    fn systemd_var_names(&self) -> Result<BTreeSet<String>> {
+        SessionBus::systemd_var_names(self)
     }
     fn set_systemd_vars(&self, vars: &BTreeMap<String, String>) -> Result<()> {
         SessionBus::set_systemd_vars(self, vars)
@@ -572,14 +682,14 @@ impl StateOps for SessionBus {
 impl SystemBus {
     fn unit_active_state(&self, unit: &str) -> Result<Option<String>> {
         block_on(async {
-            let manager = SystemdManagerProxy::new(&self.conn).await?;
-            let path = match manager.get_unit(unit).await {
+            let path = match self.systemd.get_unit(unit).await {
                 Ok(path) => path,
                 Err(error) if is_no_such_unit(&error) => return Ok(None),
                 Err(error) => return Err(error.into()),
             };
             let proxy = SystemdUnitProxy::builder(&self.conn)
                 .path(path)
+                .cache_properties(CacheProperties::No)
                 .build()
                 .await?;
             Ok(Some(proxy.active_state().await?))

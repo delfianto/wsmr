@@ -126,19 +126,8 @@ fn run_with(comp: &CompGlobals, opts: &StartOpts, bus: &impl SessionOps) -> Resu
         return Ok(());
     }
 
-    // (5) bind the graphical session to our PID
-    let pid = std::process::id();
-    let status = Command::new("systemctl")
-        .args([
-            "--user",
-            "start",
-            &format!("wayland-session-bindpid@{pid}.service"),
-        ])
-        .status()
-        .map_err(|e| Error::io("systemctl", e))?;
-    if !status.success() {
-        return Err(Error::Resolve("failed to start the bindpid unit".into()));
-    }
+    // (5) bind the graphical session to our PID over D-Bus
+    bus.start_bindpid(std::process::id())?;
 
     // (6) snapshot login environment for the preloader + units
     save_login_envs()?;
@@ -306,6 +295,7 @@ mod tests {
     struct FakeBus {
         active: bool,
         reload_fails: bool,
+        bindpid_fails: bool,
     }
 
     impl crate::sysd::dbus::SessionOps for FakeBus {
@@ -335,6 +325,14 @@ mod tests {
         fn reload(&self) -> Result<()> {
             if self.reload_fails {
                 Err(Error::Resolve("fake reload failure".into()))
+            } else {
+                Ok(())
+            }
+        }
+
+        fn start_bindpid(&self, _pid: u32) -> Result<()> {
+            if self.bindpid_fails {
+                Err(Error::Resolve("fake bindpid failure".into()))
             } else {
                 Ok(())
             }
@@ -378,6 +376,7 @@ mod tests {
                 let bus = FakeBus {
                     active: true,
                     reload_fails: false,
+                    bindpid_fails: false,
                 };
                 let err = run_with(&minimal_comp(), &minimal_opts(), &bus).unwrap_err();
                 assert!(err.to_string().contains("already active"));
@@ -397,6 +396,7 @@ mod tests {
                 let bus = FakeBus {
                     active: false,
                     reload_fails: true,
+                    bindpid_fails: false,
                 };
                 let err = run_with(&minimal_comp(), &minimal_opts(), &bus).unwrap_err();
                 assert!(err.to_string().contains("fake reload failure"));
@@ -411,6 +411,23 @@ mod tests {
         let manifest = crate::units::manifest::Manifest::load(&dir).unwrap();
         let content = std::fs::read_to_string(dir.join("wayland-wm@.service")).unwrap();
         assert!(manifest.verify("wayland-wm@.service", &content));
+    }
+
+    #[test]
+    fn run_with_surfaces_bindpid_failure() {
+        let td = TempDir::new("start-bindpid");
+        crate::testutil::with_env(
+            &[("XDG_RUNTIME_DIR", Some(td.path().to_str().unwrap()))],
+            || {
+                let bus = FakeBus {
+                    active: false,
+                    reload_fails: false,
+                    bindpid_fails: true,
+                };
+                let err = run_with(&minimal_comp(), &minimal_opts(), &bus).unwrap_err();
+                assert!(err.to_string().contains("fake bindpid failure"));
+            },
+        );
     }
 
     #[test]

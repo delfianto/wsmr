@@ -9,6 +9,7 @@ use crate::sysd::dbus::{SessionBus, SessionLookup, SystemBus};
 use crate::varnames;
 use std::collections::BTreeMap;
 use std::process::Command;
+use std::time::Duration;
 
 /// Prepare the activation environment for `comp`.
 pub fn prepare_env(comp: &CompGlobals) -> Result<()> {
@@ -80,9 +81,9 @@ fn ensure_bindpid(bus: &SessionBus, env: &BTreeMap<String, String>) {
     };
     eprintln!("wsmr: no bindpid unit active; binding to session-leader PID {leader}");
     let unit = format!("wayland-session-bindpid@{leader}.service");
-    let _ = Command::new("systemctl")
-        .args(["--user", "start", &unit])
-        .status();
+    if let Err(e) = bus.start_unit_and_wait(&unit, Duration::from_secs(10)) {
+        eprintln!("wsmr: could not start bindpid fallback unit {unit}: {e}");
+    }
 }
 
 /// Fill `XDG_VTNR`/`XDG_SESSION_ID`/`XDG_SEAT` if missing, via the foreground VT
