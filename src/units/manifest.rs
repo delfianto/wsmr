@@ -111,37 +111,11 @@ fn fingerprint(content: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    struct TempDir(PathBuf);
-    impl TempDir {
-        fn new() -> TempDir {
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let p = std::env::temp_dir().join(format!(
-                "wsmr-manifest-{}-{}",
-                std::process::id(),
-                nanos
-            ));
-            std::fs::create_dir_all(&p).unwrap();
-            TempDir(p)
-        }
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::testutil::TempDir;
 
     #[test]
     fn missing_manifest_is_empty() {
-        let td = TempDir::new();
+        let td = TempDir::new("manifest");
         let m = Manifest::load(td.path()).unwrap();
         assert!(!m.verify("a.service", "anything"));
         assert!(m.tracked().next().is_none());
@@ -149,7 +123,7 @@ mod tests {
 
     #[test]
     fn record_then_verify_round_trips_through_disk() {
-        let td = TempDir::new();
+        let td = TempDir::new("manifest");
         let mut m = Manifest::default();
         m.record("wayland-wm@.service", "content-v1\n");
         m.save(td.path()).unwrap();
@@ -171,7 +145,7 @@ mod tests {
 
     #[test]
     fn a_tampered_manifest_line_is_ignored_not_trusted() {
-        let td = TempDir::new();
+        let td = TempDir::new("manifest");
         // Hand-craft a manifest with garbage/malformed lines mixed with a
         // valid one — parsing must not panic or authorize bogus entries.
         std::fs::write(

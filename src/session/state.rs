@@ -40,7 +40,6 @@ use crate::util::fsutil;
 use crate::varnames;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::Read;
 use std::path::PathBuf;
 
 /// Held for the span of a critical section; the OS releases the underlying
@@ -74,23 +73,7 @@ fn cleanup_path() -> Result<PathBuf> {
 
 /// A fresh, unique-enough-in-practice generation id.
 fn new_generation_id() -> String {
-    random_hex_id()
-}
-
-/// 16-hex-char random id, sourced from `/dev/urandom` with a time-based
-/// fallback when it's unavailable (e.g. a restricted test sandbox).
-pub(crate) fn random_hex_id() -> String {
-    let mut buf = [0u8; 8];
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        let _ = f.read_exact(&mut buf);
-    } else {
-        let n = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0);
-        buf.copy_from_slice(&n.to_le_bytes());
-    }
-    buf.iter().map(|b| format!("{b:02x}")).collect()
+    crate::util::random_hex(8)
 }
 
 fn read_generation(path: &PathBuf) -> Result<Option<String>> {
@@ -241,19 +224,6 @@ mod tests {
     use crate::testutil::with_env;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
-
-    #[test]
-    fn random_hex_id_is_16_hex() {
-        let id = random_hex_id();
-        assert_eq!(id.len(), 16);
-        assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
-    }
-
-    #[test]
-    fn random_hex_id_is_not_constant() {
-        // extremely unlikely to collide if the RNG source is actually used
-        assert_ne!(random_hex_id(), random_hex_id());
-    }
 
     fn rt_dir() -> PathBuf {
         let nanos = SystemTime::now()

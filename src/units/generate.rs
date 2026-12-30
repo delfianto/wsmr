@@ -189,35 +189,10 @@ pub fn apply_removal(dir: &Path, plan: RemovalPlan) -> Result<GenOutcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::TempDir;
     use crate::units::manifest::Manifest;
     use crate::units::plan::{plan_generate, plan_remove_all};
     use crate::units::templates::{self, DropinInput, RenderCtx};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    struct TempDir(PathBuf);
-    impl TempDir {
-        fn new() -> TempDir {
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let p = std::env::temp_dir().join(format!(
-                "wsmr-generate-{}-{}",
-                std::process::id(),
-                nanos
-            ));
-            std::fs::create_dir_all(&p).unwrap();
-            TempDir(p)
-        }
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     fn ctx() -> RenderCtx {
         RenderCtx {
@@ -258,7 +233,7 @@ mod tests {
 
     #[test]
     fn generate_then_regenerate_is_idempotent() {
-        let td = TempDir::new();
+        let td = TempDir::new("generate");
         let plan = plan_generate(td.path(), &ctx(), &dropin_input(), true, false).unwrap();
         let out = apply_generate(td.path(), plan).unwrap();
         assert!(out.changed);
@@ -277,7 +252,7 @@ mod tests {
 
     #[test]
     fn manifest_records_only_what_was_written() {
-        let td = TempDir::new();
+        let td = TempDir::new("generate");
         let plan = plan_generate(td.path(), &ctx(), &dropin_input(), true, false).unwrap();
         apply_generate(td.path(), plan).unwrap();
 
@@ -288,7 +263,7 @@ mod tests {
 
     #[test]
     fn conflicting_plan_is_refused_and_writes_nothing() {
-        let td = TempDir::new();
+        let td = TempDir::new("generate");
         std::fs::write(td.path().join("wayland-wm@.service"), "foreign\n").unwrap();
 
         let plan = plan_generate(td.path(), &ctx(), &dropin_input(), true, false).unwrap();
@@ -305,7 +280,7 @@ mod tests {
 
     #[test]
     fn remove_all_leaves_graph_units_and_removes_owned_dropins() {
-        let td = TempDir::new();
+        let td = TempDir::new("generate");
         let plan = plan_generate(td.path(), &ctx(), &dropin_input(), true, false).unwrap();
         apply_generate(td.path(), plan).unwrap();
         assert!(td.path().join("wayland-wm@.service").exists());
@@ -326,7 +301,7 @@ mod tests {
 
     #[test]
     fn remove_all_never_deletes_a_sibling_foreign_dropin() {
-        let td = TempDir::new();
+        let td = TempDir::new("generate");
         let plan = plan_generate(td.path(), &ctx(), &dropin_input(), true, false).unwrap();
         apply_generate(td.path(), plan).unwrap();
 
@@ -354,7 +329,7 @@ mod tests {
 
     #[test]
     fn a_failed_write_rolls_back_earlier_writes_in_the_same_batch() {
-        let td = TempDir::new();
+        let td = TempDir::new("generate");
         // Prime the manifest with an entry for the first graph unit so it's
         // eligible to be "updated", then make its parent directory replaced
         // by a file so the *second* planned write fails partway through.

@@ -436,26 +436,7 @@ pub fn service_dropin(input: &DropinInput) -> Option<String> {
     }
 }
 
-/// Join arguments with POSIX shell quoting.
-pub fn shlex_join(parts: &[String]) -> String {
-    parts
-        .iter()
-        .map(|p| shlex_quote(p))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn shlex_quote(s: &str) -> String {
-    if s.is_empty() {
-        return "''".to_string();
-    }
-    if s.chars()
-        .all(|c| c.is_ascii_alphanumeric() || "@%+=:,./-_".contains(c))
-    {
-        return s.to_string();
-    }
-    format!("'{}'", s.replace('\'', "'\"'\"'"))
-}
+pub use crate::util::shlex_join;
 
 #[cfg(test)]
 mod tests {

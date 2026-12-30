@@ -226,7 +226,7 @@ pub fn resolve(opts: &AppOpts) -> Result<Vec<Vec<String>>> {
                 opts.unit_type.as_str(),
                 &desktop,
                 r.app_name.as_deref().unwrap_or(&cmd_name(&cmd)),
-                &random_hex8(),
+                &util::random_hex(4),
             )
         } else {
             resolve_unit_name(opts, &desktop, r.app_name.as_deref(), &cmd)?
@@ -431,7 +431,7 @@ fn resolve_unit_name(
         opts.unit_type.as_str(),
         desktop,
         &name,
-        &random_hex8(),
+        &util::random_hex(4),
     ))
 }
 
@@ -504,21 +504,6 @@ fn cmd_name(cmd: &[String]) -> String {
     cmd.first()
         .map(|s| s.rsplit('/').next().unwrap_or(s).to_string())
         .unwrap_or_else(|| "app".to_string())
-}
-
-fn random_hex8() -> String {
-    use std::io::Read;
-    let mut buf = [0u8; 4];
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        let _ = f.read_exact(&mut buf);
-    } else {
-        let n = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
-            .unwrap_or(0);
-        buf.copy_from_slice(&n.to_le_bytes());
-    }
-    buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]

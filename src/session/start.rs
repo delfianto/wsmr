@@ -341,27 +341,7 @@ mod tests {
         }
     }
 
-    struct TempDir(std::path::PathBuf);
-    impl TempDir {
-        fn new() -> TempDir {
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let p =
-                std::env::temp_dir().join(format!("wsmr-start-{}-{}", std::process::id(), nanos));
-            std::fs::create_dir_all(&p).unwrap();
-            TempDir(p)
-        }
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::testutil::TempDir;
 
     fn minimal_comp() -> CompGlobals {
         CompGlobals {
@@ -391,7 +371,7 @@ mod tests {
 
     #[test]
     fn run_with_refuses_when_already_active_and_touches_nothing() {
-        let td = TempDir::new();
+        let td = TempDir::new("start");
         crate::testutil::with_env(
             &[("XDG_RUNTIME_DIR", Some(td.path().to_str().unwrap()))],
             || {
@@ -410,7 +390,7 @@ mod tests {
 
     #[test]
     fn run_with_surfaces_reload_failure_after_a_coherent_generation() {
-        let td = TempDir::new();
+        let td = TempDir::new("start");
         crate::testutil::with_env(
             &[("XDG_RUNTIME_DIR", Some(td.path().to_str().unwrap()))],
             || {

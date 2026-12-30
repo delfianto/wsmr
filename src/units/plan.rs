@@ -328,30 +328,7 @@ fn mark_of(relname: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    struct TempDir(PathBuf);
-    impl TempDir {
-        fn new() -> TempDir {
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let p =
-                std::env::temp_dir().join(format!("wsmr-plan-{}-{}", std::process::id(), nanos));
-            std::fs::create_dir_all(&p).unwrap();
-            TempDir(p)
-        }
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::testutil::TempDir;
 
     fn ctx() -> RenderCtx {
         RenderCtx {
@@ -375,7 +352,7 @@ mod tests {
 
     #[test]
     fn plan_generate_never_touches_disk() {
-        let td = TempDir::new();
+        let td = TempDir::new("plan");
         let before: Vec<_> = std::fs::read_dir(td.path()).unwrap().collect();
         assert!(before.is_empty());
 
@@ -395,7 +372,7 @@ mod tests {
 
     #[test]
     fn absent_destination_plans_a_write() {
-        let td = TempDir::new();
+        let td = TempDir::new("plan");
         let plan = plan_generate(td.path(), &ctx(), &dropin_input(), true, false).unwrap();
         assert!(
             plan.writes
@@ -406,7 +383,7 @@ mod tests {
 
     #[test]
     fn foreign_existing_file_is_a_conflict_not_a_write() {
-        let td = TempDir::new();
+        let td = TempDir::new("plan");
         std::fs::write(
             td.path().join("wayland-wm@.service"),
             "# hand-written by someone else\n",
@@ -434,7 +411,7 @@ mod tests {
 
     #[test]
     fn reclaim_stale_adopts_a_foreign_dropin_instead_of_blocking() {
-        let td = TempDir::new();
+        let td = TempDir::new("plan");
         let relname = "wayland-wm@sway.service.d/50_custom.conf";
         std::fs::create_dir_all(td.path().join("wayland-wm@sway.service.d")).unwrap();
         std::fs::write(
@@ -451,7 +428,7 @@ mod tests {
 
     #[test]
     fn reclaim_stale_never_applies_to_the_static_graph() {
-        let td = TempDir::new();
+        let td = TempDir::new("plan");
         std::fs::write(
             td.path().join("wayland-wm@.service"),
             "# hand-written by someone else\n",
@@ -469,7 +446,7 @@ mod tests {
 
     #[test]
     fn wsmr_owned_file_may_be_updated() {
-        let td = TempDir::new();
+        let td = TempDir::new("plan");
         // Index 5 (`wayland-wm@.service`) embeds `@BIN_PATH@`, unlike the
         // static targets at the front of the array, so a `bin_path` change
         // actually changes its rendered content.
@@ -493,7 +470,7 @@ mod tests {
 
     #[test]
     fn tampered_manifest_entry_is_a_conflict() {
-        let td = TempDir::new();
+        let td = TempDir::new("plan");
         std::fs::write(
             td.path().join(templates::GRAPH[0].name),
             "not what the manifest says we wrote\n",
@@ -517,7 +494,7 @@ mod tests {
 
     #[test]
     fn identical_foreign_content_is_left_alone_and_unclaimed() {
-        let td = TempDir::new();
+        let td = TempDir::new("plan");
         let content = templates::render(templates::GRAPH[0].body, &ctx());
         // simulate a file another tool wrote with byte-identical content, no manifest at all
         std::fs::write(td.path().join(templates::GRAPH[0].name), &content).unwrap();
@@ -534,7 +511,7 @@ mod tests {
 
     #[test]
     fn foreign_file_at_a_managed_dropin_path_is_not_a_conflict_on_removal_plan() {
-        let td = TempDir::new();
+        let td = TempDir::new("plan");
         let relname = "wayland-wm@sway.service.d/50_custom.conf";
         std::fs::create_dir_all(td.path().join("wayland-wm@sway.service.d")).unwrap();
         std::fs::write(td.path().join(relname), "not ours\n").unwrap();
@@ -562,7 +539,7 @@ mod tests {
 
     #[test]
     fn plan_remove_all_never_touches_disk_and_ignores_graph_units() {
-        let td = TempDir::new();
+        let td = TempDir::new("plan");
         let mut manifest = Manifest::default();
         manifest.record(templates::GRAPH[0].name, "x");
         manifest.record("wayland-wm@sway.service.d/50_custom.conf", "y");
@@ -596,7 +573,7 @@ mod tests {
 
     #[test]
     fn plan_remove_all_skips_drifted_entries() {
-        let td = TempDir::new();
+        let td = TempDir::new("plan");
         let relname = "wayland-wm@sway.service.d/50_custom.conf";
         let mut manifest = Manifest::default();
         manifest.record(relname, "original\n");

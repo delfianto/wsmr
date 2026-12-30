@@ -66,34 +66,11 @@ fn temp_path(dest: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    struct TempDir(PathBuf);
-    impl TempDir {
-        fn new() -> TempDir {
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let p =
-                std::env::temp_dir().join(format!("wsmr-fsutil-{}-{}", std::process::id(), nanos));
-            std::fs::create_dir_all(&p).unwrap();
-            TempDir(p)
-        }
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::testutil::TempDir;
 
     #[test]
     fn writes_and_overwrites_leaving_no_temp_files() {
-        let td = TempDir::new();
+        let td = TempDir::new("fsutil");
         atomic_write(td.path(), "a.service", "one\n").unwrap();
         assert_eq!(
             std::fs::read_to_string(td.path().join("a.service")).unwrap(),
@@ -114,7 +91,7 @@ mod tests {
 
     #[test]
     fn creates_parent_subdirectory() {
-        let td = TempDir::new();
+        let td = TempDir::new("fsutil");
         atomic_write(td.path(), "sub/dir/x.conf", "hi\n").unwrap();
         assert_eq!(
             std::fs::read_to_string(td.path().join("sub/dir/x.conf")).unwrap(),
@@ -124,7 +101,7 @@ mod tests {
 
     #[test]
     fn atomic_write_path_matches_dir_relname_form() {
-        let td = TempDir::new();
+        let td = TempDir::new("fsutil");
         atomic_write_path(&td.path().join("env_pre"), "A=1\n").unwrap();
         assert_eq!(
             std::fs::read_to_string(td.path().join("env_pre")).unwrap(),

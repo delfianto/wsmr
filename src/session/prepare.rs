@@ -8,7 +8,6 @@ use crate::session::{helpers, runtime_path, state};
 use crate::sysd::dbus::{SessionBus, SessionLookup, SystemBus};
 use crate::varnames;
 use std::collections::BTreeMap;
-use std::io::Read;
 use std::process::Command;
 
 /// Prepare the activation environment for `comp`.
@@ -34,7 +33,7 @@ pub fn prepare_env(comp: &CompGlobals) -> Result<()> {
     let mut env_merged = env_pre.clone();
     env_merged.extend(env_login.iter().map(|(k, v)| (k.clone(), v.clone())));
 
-    let mark = random_mark();
+    let mark = crate::util::random_hex(8);
     let env_post = run_loader(comp, &env_merged, &mark, have_login)?;
 
     // delta + apply
@@ -189,14 +188,20 @@ fn aux_vars(comp: &CompGlobals, mark: &str, have_login: bool) -> String {
     let first_desktop = comp.desktop_names.first().map(String::as_str).unwrap_or("");
     let lines = [
         "__SELF_NAME__=wsmr".to_string(),
-        format!("__WM_ID__={}", sh_quote(&comp.id)),
-        format!("__WM_ID_UNIT_STRING__={}", sh_quote(&comp.id_unit_string)),
-        format!("__WM_BIN_ID__={}", sh_quote(&comp.bin_id)),
+        format!("__WM_ID__={}", crate::util::sh_quote(&comp.id)),
+        format!(
+            "__WM_ID_UNIT_STRING__={}",
+            crate::util::sh_quote(&comp.id_unit_string)
+        ),
+        format!("__WM_BIN_ID__={}", crate::util::sh_quote(&comp.bin_id)),
         format!(
             "__WM_DESKTOP_NAMES__={}",
-            sh_quote(&comp.desktop_names.join(":"))
+            crate::util::sh_quote(&comp.desktop_names.join(":"))
         ),
-        format!("__WM_FIRST_DESKTOP_NAME__={}", sh_quote(first_desktop)),
+        format!(
+            "__WM_FIRST_DESKTOP_NAME__={}",
+            crate::util::sh_quote(first_desktop)
+        ),
         "__WM_DESKTOP_NAMES_EXCLUSIVE__=false".to_string(),
         format!(
             "__LOAD_PROFILE__={}",
@@ -211,52 +216,9 @@ fn aux_vars(comp: &CompGlobals, mark: &str, have_login: bool) -> String {
     lines.join("\n") + "\n"
 }
 
-/// Minimal POSIX shell quoting.
-fn sh_quote(s: &str) -> String {
-    if s.is_empty() {
-        return "''".to_string();
-    }
-    if s.chars()
-        .all(|c| c.is_ascii_alphanumeric() || "@%+=:,./-_".contains(c))
-    {
-        return s.to_string();
-    }
-    format!("'{}'", s.replace('\'', "'\"'\"'"))
-}
-
-/// 16-hex-char random mark for the env dump boundary.
-fn random_mark() -> String {
-    let mut buf = [0u8; 8];
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        let _ = f.read_exact(&mut buf);
-    } else {
-        let n = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0);
-        buf.copy_from_slice(&n.to_le_bytes());
-    }
-    buf.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn random_mark_is_16_hex() {
-        let m = random_mark();
-        assert_eq!(m.len(), 16);
-        assert!(m.chars().all(|c| c.is_ascii_hexdigit()));
-    }
-
-    #[test]
-    fn sh_quote_cases() {
-        assert_eq!(sh_quote("sway"), "sway");
-        assert_eq!(sh_quote(""), "''");
-        assert_eq!(sh_quote("a b"), "'a b'");
-        assert_eq!(sh_quote("a:b/c-d"), "a:b/c-d");
-    }
 
     #[test]
     fn save_session_conf_writes_only_session_specific() {

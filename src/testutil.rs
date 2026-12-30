@@ -1,6 +1,39 @@
 //! Test-only helpers. Compiled only under `cfg(test)`.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// A unique temporary directory removed automatically on drop.
+pub struct TempDir(PathBuf);
+
+impl TempDir {
+    /// Create a fresh directory under `std::env::temp_dir()` tagged with `tag`.
+    pub fn new(tag: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let p = std::env::temp_dir().join(format!(
+            "wsmr-{tag}-{}-{nanos}-{}",
+            std::process::id(),
+            crate::util::random_hex(4)
+        ));
+        std::fs::create_dir_all(&p).unwrap();
+        Self(p)
+    }
+
+    /// Path to the temporary directory.
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 /// A guaranteed-nonexistent path, for pointing `XDG_DATA_DIRS`/
 /// `XDG_CONFIG_DIRS` away from the host's real system directories in tests
