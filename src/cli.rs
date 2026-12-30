@@ -156,12 +156,12 @@ pub struct FinalizeArgs {
 /// `app` arguments.
 #[derive(Args, Debug)]
 pub struct AppArgs {
-    /// Target slice: `a` (app), `b` (background), `s` (session) or `custom.slice`.
+    /// Target slice: `none`, `a` (app), `b` (background), `s` (session) or `custom.slice`.
     #[arg(
         short = 's',
         long = "slice",
         default_value = "a",
-        value_name = "{a,b,s,custom.slice}"
+        value_name = "{none,a,b,s,custom.slice}"
     )]
     pub slice_name: String,
     /// Unit type (overridable by `$UWSM_APP_UNIT_TYPE`).
@@ -172,6 +172,12 @@ pub struct AppArgs {
         default_value = "scope"
     )]
     pub app_unit_type: AppUnitType,
+    /// Do not insert desktop name substring into generated unit name.
+    #[arg(short = 'x', long = "no-desktop", conflicts_with = "with_desktop")]
+    pub no_desktop: bool,
+    /// Insert desktop name substring into generated unit name (default).
+    #[arg(short = 'X', long = "with-desktop")]
+    pub with_desktop: bool,
     /// Launch in a terminal.
     #[arg(short = 'T', long = "terminal")]
     pub terminal: bool,

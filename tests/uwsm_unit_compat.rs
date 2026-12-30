@@ -1,8 +1,8 @@
 //! Regression check: wsmr's generated static graph (`units::templates::GRAPH`)
-//! against uwsm 0.26.7's real, package-shipped unit files.
+//! against uwsm 0.28.0's real, package-shipped unit files.
 //!
 //! Every string below was captured verbatim from
-//! `/usr/lib/systemd/user/*` on a host with the real `uwsm` 0.26.7 package
+//! `/usr/lib/systemd/user/*` on a host with the real `uwsm` 0.28.0 package
 //! installed (`pacman -Ql uwsm`) — not retyped from templates.rs, so a copy-paste
 //! bug can't make this pass vacuously. wsmr renders these with its own
 //! bin_name/bin_path (`wsmr`/`/usr/bin/wsmr`); uwsm's shipped copies naturally use
@@ -17,7 +17,7 @@
 
 use wsmr::units::templates::{self, RenderCtx};
 
-/// Context matching uwsm 0.26.7's own generated `ExecStart=`/etc. values,
+/// Context matching uwsm 0.28.0's own generated `ExecStart=`/etc. values,
 /// so rendering wsmr's templates with it should reproduce uwsm's real output
 /// byte-for-byte for every unit that's meant to be shared, unmodified graph.
 fn uwsm_ctx() -> RenderCtx {
@@ -29,7 +29,7 @@ fn uwsm_ctx() -> RenderCtx {
 }
 
 #[test]
-fn graph_matches_real_uwsm_0_26_7_shipped_units() {
+fn graph_matches_real_uwsm_0_28_0_shipped_units() {
     let reference: &[(&str, &str)] = &[
         (
             "wayland-session-envelope@.target",
@@ -260,6 +260,22 @@ Conflicts=wayland-session-shutdown.target
 Before=wayland-session-shutdown.target
 "#,
         ),
+        (
+            "app-.scope.d/50-uwsm.conf",
+            r#"# part of uwsm package
+[Unit]
+Conflicts=wayland-session-shutdown.target
+Before=wayland-session-shutdown.target
+"#,
+        ),
+        (
+            "app-.service.d/50-uwsm.conf",
+            r#"# part of uwsm package
+[Unit]
+Conflicts=wayland-session-shutdown.target
+Before=wayland-session-shutdown.target
+"#,
+        ),
     ];
 
     let ctx = uwsm_ctx();
@@ -271,13 +287,13 @@ Before=wayland-session-shutdown.target
         let rendered = templates::render(unit.body, &ctx);
         assert_eq!(
             &rendered, expected,
-            "wsmr's generated {name} no longer matches uwsm 0.26.7's real shipped unit"
+            "wsmr's generated {name} no longer matches uwsm 0.28.0's real shipped unit"
         );
     }
 
     assert_eq!(
         templates::GRAPH.len(),
         reference.len(),
-        "GRAPH has grown/shrunk relative to the reference set captured from uwsm 0.26.7"
+        "GRAPH has grown/shrunk relative to the reference set captured from uwsm 0.28.0"
     );
 }

@@ -80,13 +80,44 @@ pub struct AppOpts {
     pub description: Option<String>,
     /// Extra `KEY=VALUE` unit properties.
     pub unit_properties: Vec<String>,
+    /// Whether to include the desktop name in auto-generated unit names
+    /// (`-X` / `-x` / `$UWSM_INSERT_XSD`, default `true`).
+    pub insert_xsd: bool,
     /// Output to silence.
     pub silent: Option<Silence>,
+}
+
+fn resolve_insert_xsd(no_desktop: bool, with_desktop: bool, env: Option<&str>) -> bool {
+    if with_desktop {
+        return true;
+    }
+    if no_desktop {
+        return false;
+    }
+    let Some(raw) = env else {
+        return true;
+    };
+    if let Ok(n) = raw.parse::<i64>() {
+        return n > 0;
+    }
+    match raw.to_ascii_lowercase().as_str() {
+        "" | "no" | "false" | "n" => false,
+        "yes" | "true" | "y" => true,
+        _ => {
+            eprintln!("wsmr: invalid UWSM_INSERT_XSD value {raw:?} ignored, using true.");
+            true
+        }
+    }
 }
 
 impl From<crate::cli::AppArgs> for AppOpts {
     fn from(a: crate::cli::AppArgs) -> Self {
         use crate::cli::{AppUnitType, Silence as CliSilence};
+        let insert_xsd = resolve_insert_xsd(
+            a.no_desktop,
+            a.with_desktop,
+            std::env::var("UWSM_INSERT_XSD").ok().as_deref(),
+        );
         AppOpts {
             cmdline: a.cmdline,
             slice: a.slice_name,
@@ -99,6 +130,7 @@ impl From<crate::cli::AppArgs> for AppOpts {
             unit_name: a.unit_name,
             description: a.unit_description,
             unit_properties: a.unit_properties,
+            insert_xsd,
             silent: a.silent.map(|s| match s {
                 CliSilence::Out => Silence::Out,
                 CliSilence::Err => Silence::Err,
@@ -112,8 +144,8 @@ impl From<crate::cli::AppArgs> for AppOpts {
 pub struct LaunchSpec {
     /// App command line (program at `[0]`).
     pub cmdline: Vec<String>,
-    /// Resolved `*.slice`.
-    pub slice: String,
+    /// Resolved `*.slice`, or `None` when `-s none` omits `--slice=`.
+    pub slice: Option<String>,
     /// Unit type.
     pub unit_type: UnitType,
     /// Unit name.
@@ -155,7 +187,11 @@ pub fn build_argv(spec: &LaunchSpec) -> Vec<String> {
     for p in &spec.properties {
         a.push(format!("--property={p}"));
     }
-    a.push(format!("--slice={}", spec.slice));
+    if let Some(slice) = &spec.slice {
+        a.push(format!("--slice={slice}"));
+    }
+    a.push("--property=After=graphical-session.target".into());
+    a.push("--property=PartOf=graphical-session.target".into());
     a.push(format!("--unit={}", spec.unit_name));
     a.push(format!("--description={}", spec.description));
     a.push("--quiet".into());
@@ -222,11 +258,12 @@ pub fn resolve(opts: &AppOpts) -> Result<Vec<Vec<String>>> {
     let mut argvs = Vec::with_capacity(cmdlines.len());
     for cmd in cmdlines {
         let unit_name = if multi {
-            naming::auto_unit_name(
+            naming::auto_unit_name_with_xsd(
                 opts.unit_type.as_str(),
                 &desktop,
                 r.app_name.as_deref().unwrap_or(&cmd_name(&cmd)),
                 &util::random_hex(4),
+                opts.insert_xsd,
             )
         } else {
             resolve_unit_name(opts, &desktop, r.app_name.as_deref(), &cmd)?
@@ -427,20 +464,24 @@ fn resolve_unit_name(
     let name = app_name
         .map(str::to_string)
         .unwrap_or_else(|| cmd_name(cmd));
-    Ok(naming::auto_unit_name(
+    Ok(naming::auto_unit_name_with_xsd(
         opts.unit_type.as_str(),
         desktop,
         &name,
         &util::random_hex(4),
+        opts.insert_xsd,
     ))
 }
 
-fn resolve_slice(s: &str) -> Result<String> {
+fn resolve_slice(s: &str) -> Result<Option<String>> {
     Ok(match s {
-        "a" => "app-graphical.slice".into(),
-        "b" => "background-graphical.slice".into(),
-        "s" => "session-graphical.slice".into(),
-        other if other.ends_with(".slice") => other.to_string(),
+        "a" => Some("app-graphical.slice".into()),
+        "b" => Some("background-graphical.slice".into()),
+        "s" => Some("session-graphical.slice".into()),
+        "" | "none" => None,
+        other if other.ends_with(".slice") && other.len() > ".slice".len() => {
+            Some(other.to_string())
+        }
         other => return Err(Error::InvalidArg(format!("invalid slice: {other:?}"))),
     })
 }
@@ -513,7 +554,7 @@ mod tests {
     fn spec(unit_type: UnitType, silent: Option<Silence>) -> LaunchSpec {
         LaunchSpec {
             cmdline: vec!["firefox".into(), "https://x".into()],
-            slice: "app-graphical.slice".into(),
+            slice: Some("app-graphical.slice".into()),
             unit_type,
             unit_name: "app-niri-firefox-deadbeef.scope".into(),
             description: "Web Browser".into(),
@@ -529,6 +570,8 @@ mod tests {
         let a = build_argv(&spec(UnitType::Scope, None));
         assert_eq!(&a[0..3], &["systemd-run", "--user", "--scope"]);
         assert!(a.contains(&"--slice=app-graphical.slice".to_string()));
+        assert!(a.contains(&"--property=After=graphical-session.target".to_string()));
+        assert!(a.contains(&"--property=PartOf=graphical-session.target".to_string()));
         assert!(a.contains(&"--unit=app-niri-firefox-deadbeef.scope".to_string()));
         assert!(a.contains(&"--property=SourcePath=/x/firefox.desktop".to_string()));
         assert!(a.contains(&"--same-dir".to_string()));
@@ -566,6 +609,7 @@ mod tests {
             unit_name: None,
             description: None,
             unit_properties: vec![],
+            insert_xsd: true,
             silent: None,
         }
     }
@@ -718,10 +762,40 @@ mod tests {
 
     #[test]
     fn slice_resolution() {
-        assert_eq!(resolve_slice("a").unwrap(), "app-graphical.slice");
-        assert_eq!(resolve_slice("b").unwrap(), "background-graphical.slice");
-        assert_eq!(resolve_slice("s").unwrap(), "session-graphical.slice");
-        assert_eq!(resolve_slice("custom.slice").unwrap(), "custom.slice");
+        assert_eq!(
+            resolve_slice("a").unwrap().as_deref(),
+            Some("app-graphical.slice")
+        );
+        assert_eq!(
+            resolve_slice("b").unwrap().as_deref(),
+            Some("background-graphical.slice")
+        );
+        assert_eq!(
+            resolve_slice("s").unwrap().as_deref(),
+            Some("session-graphical.slice")
+        );
+        assert_eq!(resolve_slice("none").unwrap(), None);
+        assert_eq!(resolve_slice("").unwrap(), None);
+        assert_eq!(
+            resolve_slice("custom.slice").unwrap().as_deref(),
+            Some("custom.slice")
+        );
+        assert!(resolve_slice(".slice").is_err());
         assert!(resolve_slice("bogus").is_err());
+    }
+
+    #[test]
+    fn none_slice_omits_slice_flag_and_insert_xsd_resolution() {
+        let mut s = spec(UnitType::Scope, None);
+        s.slice = None;
+        let a = build_argv(&s);
+        assert!(!a.iter().any(|x| x.starts_with("--slice=")));
+
+        assert!(!resolve_insert_xsd(true, false, Some("true")));
+        assert!(resolve_insert_xsd(false, true, Some("false")));
+        assert!(!resolve_insert_xsd(false, false, Some("false")));
+        assert!(resolve_insert_xsd(false, false, Some("yes")));
+        assert!(resolve_insert_xsd(false, false, None));
+        assert!(resolve_insert_xsd(false, false, Some("bogus")));
     }
 }

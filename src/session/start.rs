@@ -272,6 +272,7 @@ fn build_dropins(comp: &CompGlobals, bin_path: &str) -> DropinInput {
         cli_desktop_names_exclusive: comp.cli_desktop_names_exclusive,
         cmdline: comp.cmdline.clone(),
         cli_args: comp.cmdline.iter().skip(1).cloned().collect(),
+        wait_timeout_secs: crate::session::wait::wait_timeout().as_secs(),
     }
 }
 

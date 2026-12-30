@@ -5,23 +5,47 @@ use crate::units::escape::simple_systemd_escape;
 /// Build an auto unit name: `app-<desktop>-<cmd>-<hex>.scope` or
 /// `app-<desktop>-<cmd>@<hex>.service`, escaped and truncated to ≤ 255 bytes.
 pub fn auto_unit_name(unit_type: &str, desktop: &str, app_name: &str, hex: &str) -> String {
-    // length of the fixed parts (matches uwsm's "app---DEADBEEF." accounting)
-    let l_static = "app---DEADBEEF.".len() + unit_type.len();
+    auto_unit_name_with_xsd(unit_type, desktop, app_name, hex, true)
+}
 
-    let mut desktop_sub = simple_systemd_escape(desktop, false);
-    if l_static + desktop_sub.len() > 127 {
-        desktop_sub = truncate_escaped(&desktop_sub, 127usize.saturating_sub(l_static));
-    }
+/// Same as [`auto_unit_name`], optionally omitting the `<desktop>` substring
+/// when `insert_xsd` is `false` (aligning with `uwsm 0.28.0 -x/-X` and
+/// `systemd 263`).
+pub fn auto_unit_name_with_xsd(
+    unit_type: &str,
+    desktop: &str,
+    app_name: &str,
+    hex: &str,
+    insert_xsd: bool,
+) -> String {
+    // length of the fixed parts (matches uwsm's "app---DEADBEEF." accounting)
+    let l_static = if insert_xsd {
+        "app---DEADBEEF.".len() + unit_type.len()
+    } else {
+        "app--DEADBEEF.".len() + unit_type.len()
+    };
+
+    let desktop_sub = if insert_xsd {
+        let mut d = simple_systemd_escape(desktop, false);
+        if l_static + d.len() > 127 {
+            d = truncate_escaped(&d, 127usize.saturating_sub(l_static));
+        }
+        Some(d)
+    } else {
+        None
+    };
 
     let mut cmd_sub = simple_systemd_escape(app_name, false);
-    let used = l_static + desktop_sub.len();
+    let used = l_static + desktop_sub.as_deref().map_or(0, str::len);
     if used + cmd_sub.len() > 255 {
         cmd_sub = truncate_escaped(&cmd_sub, 255usize.saturating_sub(used));
     }
 
-    match unit_type {
-        "scope" => format!("app-{desktop_sub}-{cmd_sub}-{hex}.scope"),
-        _ => format!("app-{desktop_sub}-{cmd_sub}@{hex}.service"),
+    match (unit_type, desktop_sub) {
+        ("scope", Some(d)) => format!("app-{d}-{cmd_sub}-{hex}.scope"),
+        (_, Some(d)) => format!("app-{d}-{cmd_sub}@{hex}.service"),
+        ("scope", None) => format!("app-{cmd_sub}-{hex}.scope"),
+        (_, None) => format!("app-{cmd_sub}@{hex}.service"),
     }
 }
 
@@ -106,5 +130,22 @@ mod tests {
         // count backslashes vs the 'x' that follows each — every '\' has its 'x2d'
         let cmd = &n["app-d-".len()..n.len() - "-deadbeef.scope".len()];
         assert_eq!(cmd.matches("\\x2d").count() * 4, cmd.len());
+    }
+
+    #[test]
+    fn without_xsd_omits_desktop_and_uses_full_budget() {
+        assert_eq!(
+            auto_unit_name_with_xsd("scope", "Hyprland", "firefox", "deadbeef", false),
+            "app-firefox-deadbeef.scope"
+        );
+        assert_eq!(
+            auto_unit_name_with_xsd("service", "Hyprland", "my-app", "deadbeef", false),
+            "app-my\\x2dapp@deadbeef.service"
+        );
+        let long = "x".repeat(400);
+        let n = auto_unit_name_with_xsd("scope", "Hyprland", &long, "deadbeef", false);
+        assert!(n.len() <= 255);
+        assert!(n.starts_with("app-x"));
+        assert!(n.ends_with("-deadbeef.scope"));
     }
 }

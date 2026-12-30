@@ -5,7 +5,7 @@
 //! `@WAITPID_BIN@` placeholders substituted by [`render`].
 //!
 //! `tests/uwsm_unit_compat.rs` verifies this byte-identity claim against a
-//! real uwsm 0.26.7 install's actual shipped units — this isn't just an
+//! real uwsm 0.28.0 install's actual shipped units — this isn't just an
 //! aspiration in a comment.
 
 /// An installed unit file: its name and (possibly templated) body.
@@ -264,6 +264,22 @@ Conflicts=wayland-session-shutdown.target
 Before=wayland-session-shutdown.target
 "#,
     },
+    UnitTemplate {
+        name: "app-.scope.d/50-uwsm.conf",
+        body: r#"# part of uwsm package
+[Unit]
+Conflicts=wayland-session-shutdown.target
+Before=wayland-session-shutdown.target
+"#,
+    },
+    UnitTemplate {
+        name: "app-.service.d/50-uwsm.conf",
+        body: r#"# part of uwsm package
+[Unit]
+Conflicts=wayland-session-shutdown.target
+Before=wayland-session-shutdown.target
+"#,
+    },
 ];
 
 /// Fixed, non-compositor-specific drop-ins fixing common desktop-integration
@@ -334,6 +350,20 @@ pub struct DropinInput {
     pub cmdline: Vec<String>,
     /// CLI-supplied compositor args (after arg0).
     pub cli_args: Vec<String>,
+    /// Custom `TimeoutStartSec` from `UWSM_WAIT_VARNAMES_TIMEOUT` (`0` or `30`
+    /// means default 30s with no `50_timeout.conf` drop-in).
+    pub wait_timeout_secs: u64,
+}
+
+/// Generate a `50_timeout.conf` drop-in when `secs` differs from the 30s
+/// default (`0` or `30` returns `None`).
+pub fn timeout_dropin(bin_name: &str, secs: u64) -> Option<String> {
+    if secs == 0 || secs == 30 {
+        return None;
+    }
+    Some(format!(
+        "# injected by {bin_name}, do not edit\n[Unit]\nX-UWSMMark=generic\n[Service]\nTimeoutStartSec={secs}\n"
+    ))
 }
 
 fn non_empty(opt: &Option<String>) -> Option<&str> {
@@ -452,13 +482,28 @@ mod tests {
 
     #[test]
     fn graph_has_all_units() {
-        assert_eq!(GRAPH.len(), 13);
+        assert_eq!(GRAPH.len(), 15);
         assert!(GRAPH.iter().any(|u| u.name == "wayland-wm@.service"));
         assert!(
             GRAPH
                 .iter()
                 .any(|u| u.name == "wayland-session-shutdown.target")
         );
+        assert!(GRAPH.iter().any(|u| u.name == "app-.scope.d/50-uwsm.conf"));
+        assert!(
+            GRAPH
+                .iter()
+                .any(|u| u.name == "app-.service.d/50-uwsm.conf")
+        );
+    }
+
+    #[test]
+    fn timeout_dropin_only_for_non_default_values() {
+        assert!(timeout_dropin("wsmr", 0).is_none());
+        assert!(timeout_dropin("wsmr", 30).is_none());
+        let out = timeout_dropin("wsmr", 60).unwrap();
+        assert!(out.contains("X-UWSMMark=generic"));
+        assert!(out.contains("TimeoutStartSec=60"));
     }
 
     #[test]

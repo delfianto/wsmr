@@ -121,6 +121,11 @@ pub fn plan_generate(
         classify_dropin(dir, tweak.name, wanted, reclaim_stale, &mut plan)?;
     }
 
+    let timeout_body = templates::timeout_dropin(&ctx.bin_name, dropins.wait_timeout_secs);
+    for relname in TIMEOUT_DROPINS {
+        classify_dropin(dir, relname, timeout_body.clone(), reclaim_stale, &mut plan)?;
+    }
+
     let preloader = format!(
         "wayland-wm-env@{}.service.d/50_custom.conf",
         dropins.id_unit_string
@@ -311,8 +316,17 @@ pub fn plan_remove_all(dir: &Path, marks: Option<&[String]>) -> Result<RemovalPl
     Ok(plan)
 }
 
+const TIMEOUT_DROPINS: &[&str] = &[
+    "wayland-wm@.service.d/50_timeout.conf",
+    "wayland-session-waitenv.service.d/50_timeout.conf",
+];
+
 fn is_removable_dropin(relname: &str) -> bool {
-    is_tweak(relname) || is_compositor_dropin(relname)
+    is_tweak(relname) || is_timeout_dropin(relname) || is_compositor_dropin(relname)
+}
+
+fn is_timeout_dropin(relname: &str) -> bool {
+    TIMEOUT_DROPINS.contains(&relname)
 }
 
 fn is_tweak(relname: &str) -> bool {
@@ -325,11 +339,15 @@ fn is_compositor_dropin(relname: &str) -> bool {
 }
 
 /// The `-r` mark a tracked path belongs to: a compositor id for its
-/// `50_custom.conf` drop-ins, or `"tweaks"` for the fixed tweak drop-ins.
+/// `50_custom.conf` drop-ins, `"tweaks"` for the fixed tweak drop-ins, or
+/// `"generic"` for the `50_timeout.conf` drop-ins.
 /// `None` for anything `plan_remove_all` wouldn't remove in the first place.
 fn mark_of(relname: &str) -> Option<&str> {
     if is_tweak(relname) {
         return Some("tweaks");
+    }
+    if is_timeout_dropin(relname) {
+        return Some("generic");
     }
     for prefix in ["wayland-wm-env@", "wayland-wm@"] {
         if let Some(id) = relname
@@ -602,5 +620,23 @@ mod tests {
         assert!(plan.removes.is_empty());
         assert_eq!(plan.skipped.len(), 1);
         assert_eq!(plan.skipped[0].relname, relname);
+    }
+
+    #[test]
+    fn timeout_dropins_generated_and_removable_by_generic_mark() {
+        let td = TempDir::new("plan-timeout");
+        let mut input = dropin_input();
+        input.wait_timeout_secs = 45;
+        let plan = plan_generate(td.path(), &ctx(), &input, true, false).unwrap();
+        for rel in TIMEOUT_DROPINS {
+            assert!(plan.writes.iter().any(|w| w.relname == *rel));
+        }
+        crate::units::generate::apply_generate(td.path(), plan).unwrap();
+
+        let rem = plan_remove_all(td.path(), Some(&["generic".to_string()])).unwrap();
+        assert_eq!(rem.removes.len(), 2);
+        for rel in TIMEOUT_DROPINS {
+            assert!(rem.removes.iter().any(|r| r.relname == *rel));
+        }
     }
 }
