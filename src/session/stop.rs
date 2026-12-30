@@ -64,9 +64,25 @@ pub fn stop_wm(bus: &SessionBus, dry_run: bool) -> Result<bool> {
         println!("Would stop {}.", unit.name);
         return Ok(true);
     }
-    let job = bus.stop_unit(&unit.name, "fail")?;
+    let mode = resolve_stop_job_mode(std::env::var("UWSM_STOP_JOB_MODE").ok().as_deref());
+    let job = bus.stop_unit(&unit.name, mode)?;
     bus.wait_for_job(&job, &unit.name, STOP_JOB_TIMEOUT)?;
     Ok(true)
+}
+
+/// Resolve `$UWSM_STOP_JOB_MODE` matching upstream `uwsm` (default `"replace"`).
+fn resolve_stop_job_mode(raw: Option<&str>) -> &'static str {
+    match raw {
+        None | Some("") | Some("replace") => "replace",
+        Some("fail") => "fail",
+        Some("replace-irreversibly") => "replace-irreversibly",
+        Some(other) => {
+            eprintln!(
+                "wsmr: invalid UWSM_STOP_JOB_MODE value {other:?} ignored, using \"replace\"."
+            );
+            "replace"
+        }
+    }
 }
 
 /// Options for [`run_stop`].
@@ -170,6 +186,19 @@ mod tests {
     fn parse_marks_empty_means_no_filter() {
         assert_eq!(parse_marks(""), None);
         assert_eq!(parse_marks("  , ,"), None);
+    }
+
+    #[test]
+    fn resolve_stop_job_mode_cases() {
+        assert_eq!(resolve_stop_job_mode(None), "replace");
+        assert_eq!(resolve_stop_job_mode(Some("")), "replace");
+        assert_eq!(resolve_stop_job_mode(Some("replace")), "replace");
+        assert_eq!(resolve_stop_job_mode(Some("fail")), "fail");
+        assert_eq!(
+            resolve_stop_job_mode(Some("replace-irreversibly")),
+            "replace-irreversibly"
+        );
+        assert_eq!(resolve_stop_job_mode(Some("bogus")), "replace");
     }
 
     #[test]

@@ -14,23 +14,16 @@
 //! when its file descriptor is closed, with no stale-lockfile cleanup
 //! required. There's only ever one lock, so there's no ordering to get wrong.
 //!
-//! **Generations.** Every session gets a fresh random id, minted by
-//! [`begin_generation`] and recorded alongside `env_pre`. Cleanup-list
-//! entries carry the generation id that requested them
-//! ([`crate::env::files::CleanupEntry`]), so [`end_generation`] only ever
-//! acts on entries belonging to the generation currently on record — a line
-//! left over by a different session can't be picked up as this session's.
-//!
-//! **Residual gap:** a fresh generation always starts by resolving any
-//! abandoned prior state first (see [`begin_generation`]), which closes the
-//! common case — a crash that skipped `cleanup-env` entirely. What isn't
-//! closed: if an old session's `cleanup-env` (its unit's `ExecStopPost`) is
-//! *still running* at the exact moment a brand new session's `prepare-env`
-//! starts — a narrow window, since `start` already refuses to begin while
-//! any compositor unit is active/activating — the late `cleanup-env` has no
-//! way to carry its own generation id forward across the process boundary
-//! (unit templates are static; the id only exists at runtime), so it will
-//! act on whatever generation is current by the time it acquires the lock.
+//! **Generations & invocation binding.** Every session gets a fresh random id,
+//! minted by [`begin_generation`] and recorded alongside `env_pre` and the
+//! unit's `$INVOCATION_ID` (when present). Cleanup-list entries carry the
+//! generation id that requested them ([`crate::env::files::CleanupEntry`]), so
+//! [`end_generation`] only ever acts on entries belonging to the generation
+//! currently on record — a line left over by a different session can't be
+//! picked up as this session's. Recording systemd's `$INVOCATION_ID` (shared
+//! between `ExecStart=aux prepare-env` and `ExecStopPost=aux cleanup-env`)
+//! also ensures a late `cleanup-env` from an old invocation becomes a safe
+//! no-op if a newer session has already begun.
 
 use crate::env::files::{self, CleanupEntry};
 use crate::error::{Error, Result};
@@ -76,17 +69,41 @@ fn new_generation_id() -> String {
     crate::util::random_hex(8)
 }
 
-fn read_generation(path: &PathBuf) -> Result<Option<String>> {
+fn current_invocation_id() -> Option<String> {
+    std::env::var("INVOCATION_ID")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && !s.chars().any(char::is_whitespace))
+}
+
+fn read_generation_record(path: &PathBuf) -> Result<Option<(String, Option<String>)>> {
     match std::fs::read_to_string(path) {
-        Ok(s) => Ok(Some(s.trim().to_string()).filter(|s| !s.is_empty())),
+        Ok(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            let mut parts = trimmed.split_whitespace();
+            let Some(id) = parts.next() else {
+                return Ok(None);
+            };
+            let inv = parts.next().map(str::to_string);
+            Ok(Some((id.to_string(), inv)))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(Error::io(path, e)),
     }
 }
 
+#[cfg(test)]
+fn read_generation(path: &PathBuf) -> Result<Option<String>> {
+    Ok(read_generation_record(path)?.map(|(id, _)| id))
+}
+
 /// Begin a fresh generation: resolve any abandoned prior generation's state
-/// first (see module docs), then establish a new generation id and `env_pre`
-/// snapshot with an empty cleanup list. Returns the new generation id.
+/// first (see module docs), then establish a new generation id, optional
+/// `$INVOCATION_ID`, and `env_pre` snapshot with an empty cleanup list.
+/// Returns the new generation id.
 ///
 /// Called once by `prepare-env` at the start of a session.
 pub fn begin_generation(bus: &impl StateOps, pre: &BTreeMap<String, String>) -> Result<String> {
@@ -94,11 +111,11 @@ pub fn begin_generation(bus: &impl StateOps, pre: &BTreeMap<String, String>) -> 
     restore_and_clear_locked(bus)?;
 
     let id = new_generation_id();
-    fsutil::atomic_write_path_with(
-        &generation_path()?,
-        &format!("{id}\n"),
-        fsutil::Durability::Volatile,
-    )?;
+    let gen_body = match current_invocation_id() {
+        Some(inv) => format!("{id} {inv}\n"),
+        None => format!("{id}\n"),
+    };
+    fsutil::atomic_write_path_with(&generation_path()?, &gen_body, fsutil::Durability::Volatile)?;
     files::save_env(&env_pre_path()?, pre, files::Sep::Nul)?;
     files::write_cleanup_entries(&cleanup_path()?, &BTreeSet::new())?;
     Ok(id)
@@ -111,17 +128,19 @@ pub fn begin_generation(bus: &impl StateOps, pre: &BTreeMap<String, String>) -> 
 pub fn append_cleanup(names: impl IntoIterator<Item = String>) -> Result<()> {
     let _guard = lock()?;
     let gen_path = generation_path()?;
-    let Some(generation) = read_generation(&gen_path)? else {
+    let Some((generation, _)) = read_generation_record(&gen_path)? else {
         return Err(Error::Resolve(
             "no active wsmr session generation; refusing to record cleanup state".into(),
         ));
     };
 
+    let policy = varnames::VarPolicy::from_process_env();
     let path = cleanup_path()?;
     let mut entries = files::read_cleanup_entries(&path)?;
     let mut added = false;
     for name in names {
         if crate::filter::keep_name(&name)
+            && !policy.never_cleanup.contains(&name)
             && entries.insert(CleanupEntry {
                 generation: generation.clone(),
                 name,
@@ -139,9 +158,17 @@ pub fn append_cleanup(names: impl IntoIterator<Item = String>) -> Result<()> {
 /// End the current generation: restore the pre-session activation
 /// environment, unset whatever this generation's cleanup list (plus
 /// `always_cleanup`, minus `never_cleanup`) still calls for, then remove the
-/// state files. Called once by `cleanup-env`.
+/// state files. Called once by `cleanup-env`. If both the recorded and current
+/// `$INVOCATION_ID` values are present and differ, this is a late cleanup from
+/// a superseded invocation and returns `Ok(())` without touching state.
 pub fn end_generation(bus: &impl StateOps) -> Result<()> {
     let _guard = lock()?;
+    if let Some((_, Some(recorded_inv))) = read_generation_record(&generation_path()?)?
+        && let Some(current_inv) = current_invocation_id()
+        && recorded_inv != current_inv
+    {
+        return Ok(());
+    }
     restore_and_clear_locked(bus)
 }
 
@@ -159,7 +186,7 @@ fn restore_and_clear_locked(bus: &impl StateOps) -> Result<()> {
         return Ok(());
     }
 
-    let current = read_generation(&gen_path)?;
+    let current = read_generation_record(&gen_path)?.map(|(id, _)| id);
     let listed: BTreeSet<String> = match &current {
         // Only ever act on entries tagged with the generation actually on
         // record — never on a stale/foreign generation's entries, and never
@@ -176,13 +203,13 @@ fn restore_and_clear_locked(bus: &impl StateOps) -> Result<()> {
     let pre_names: BTreeSet<String> = env_pre.keys().cloned().collect();
     let systemd_names = bus.systemd_var_names()?;
 
+    let policy = varnames::VarPolicy::from_process_env();
     let mut to_unset = listed;
-    for v in varnames::always_cleanup() {
-        to_unset.insert(v.to_string());
+    for v in &policy.always_cleanup {
+        to_unset.insert(v.clone());
     }
-    let never = varnames::never_cleanup();
     to_unset.retain(|k| {
-        !never.contains(k.as_str()) && systemd_names.contains(k) && !pre_names.contains(k)
+        !policy.never_cleanup.contains(k) && systemd_names.contains(k) && !pre_names.contains(k)
     });
 
     if !to_unset.is_empty() {
@@ -521,6 +548,49 @@ mod tests {
                 Some(new_id)
             );
         });
+        let _ = std::fs::remove_dir_all(&rt);
+    }
+
+    #[test]
+    fn end_generation_skips_superseded_invocation_id() {
+        let rt = rt_dir();
+        std::fs::create_dir_all(rt.join("wsmr")).unwrap();
+        let bus = FakeStateOps {
+            systemd_vars: BTreeMap::from([("SESSION_ONLY".into(), "1".into())]),
+            ..Default::default()
+        };
+        with_env(
+            &[
+                ("XDG_RUNTIME_DIR", Some(rt.to_str().unwrap())),
+                ("INVOCATION_ID", Some("new-inv-123")),
+            ],
+            || {
+                begin_generation(&bus, &BTreeMap::new()).unwrap();
+                append_cleanup(["SESSION_ONLY".to_string()]).unwrap();
+            },
+        );
+        with_env(
+            &[
+                ("XDG_RUNTIME_DIR", Some(rt.to_str().unwrap())),
+                ("INVOCATION_ID", Some("old-inv-000")),
+            ],
+            || {
+                end_generation(&bus).unwrap();
+                assert!(generation_path().unwrap().exists());
+                assert!(bus.unset_calls.borrow().is_empty());
+            },
+        );
+        with_env(
+            &[
+                ("XDG_RUNTIME_DIR", Some(rt.to_str().unwrap())),
+                ("INVOCATION_ID", Some("new-inv-123")),
+            ],
+            || {
+                end_generation(&bus).unwrap();
+                assert!(!generation_path().unwrap().exists());
+                assert_eq!(bus.unset_calls.borrow().len(), 1);
+            },
+        );
         let _ = std::fs::remove_dir_all(&rt);
     }
 }

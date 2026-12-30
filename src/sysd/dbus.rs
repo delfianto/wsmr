@@ -74,6 +74,31 @@ pub struct SessionInfo {
     pub path: OwnedObjectPath,
 }
 
+/// One entry of logind `ListSessionsEx` (`a(sussussbto)`).
+#[derive(Debug, Clone, Type, Deserialize)]
+pub struct SessionInfoEx {
+    /// Session id.
+    pub session_id: String,
+    /// Owner uid.
+    pub uid: u32,
+    /// Owner user name.
+    pub user: String,
+    /// Seat id.
+    pub seat: String,
+    /// Session leader PID.
+    pub leader: u32,
+    /// Session class (`user`, `greeter`, …).
+    pub class: String,
+    /// TTY device name, if any.
+    pub tty: String,
+    /// Idle hint.
+    pub idle_hint: bool,
+    /// Idle hint timestamp in microseconds.
+    pub idle_hint_since_usec: u64,
+    /// Session object path.
+    pub path: OwnedObjectPath,
+}
+
 #[proxy(
     interface = "org.freedesktop.systemd1.Manager",
     default_service = "org.freedesktop.systemd1",
@@ -151,6 +176,8 @@ pub trait SystemdService {
 pub trait LogindManager {
     /// List login sessions.
     fn list_sessions(&self) -> zbus::Result<Vec<SessionInfo>>;
+    /// List login sessions with extended metadata (systemd >= 256).
+    fn list_sessions_ex(&self) -> zbus::Result<Vec<SessionInfoEx>>;
     /// Get a session's object path by id.
     fn get_session(&self, id: &str) -> zbus::Result<OwnedObjectPath>;
 }
@@ -169,6 +196,12 @@ pub trait LogindSession {
     /// Whether the session is remote (not local).
     #[zbus(property(emits_changed_signal = "false"), name = "Remote")]
     fn remote(&self) -> zbus::Result<bool>;
+    /// Session class (`user`, `greeter`, …).
+    #[zbus(property(emits_changed_signal = "false"), name = "Class")]
+    fn class(&self) -> zbus::Result<String>;
+    /// Session state (`active`, `online`, `closing`).
+    #[zbus(property(emits_changed_signal = "false"), name = "State")]
+    fn state(&self) -> zbus::Result<String>;
 }
 
 #[proxy(
@@ -301,6 +334,26 @@ impl SessionBus {
     /// [`EnvUpdateOps`] so the sequence can be tested without a live bus.
     pub fn set_systemd_vars(&self, vars: &BTreeMap<String, String>) -> Result<()> {
         set_systemd_vars_with(self, vars)
+    }
+
+    /// Sync variables **only** to classic `dbus-daemon`'s activation
+    /// environment. A no-op under `dbus-broker`, which already shares the
+    /// systemd activation environment — prevents the readiness watcher from
+    /// writing a stale snapshot back over systemd.
+    pub fn sync_dbus_vars(&self, vars: &BTreeMap<String, String>) -> Result<()> {
+        if vars.is_empty() || self.is_dbus_broker()? {
+            return Ok(());
+        }
+        let map: HashMap<String, String> = vars.clone().into_iter().collect();
+        block_on(async {
+            DBusDaemonProxy::builder(&self.conn)
+                .cache_properties(CacheProperties::No)
+                .build()
+                .await?
+                .update_activation_environment(map)
+                .await
+        })?;
+        Ok(())
     }
 
     /// Unset variables from systemd and, for classic dbus-daemon, the D-Bus
@@ -505,20 +558,57 @@ impl SystemBus {
     }
 
     /// Find the login session on a given VT for the current user. Returns
-    /// `(session_id, seat_id)`.
+    /// `(session_id, seat_id)`. Uses `ListSessionsEx` when available
+    /// (systemd >= 256) to filter `Class == "user"` in one call, falling back
+    /// to `ListSessions` on older systemd releases, and prefers non-`"closing"`
+    /// sessions over lingering closing ones on the same VT.
     pub fn session_by_vt(&self, vtnr: u32) -> Result<Option<(String, String)>> {
         let uid = current_uid();
-        for s in self.list_sessions()? {
-            if s.uid != uid {
+        let candidates: Vec<(String, String, OwnedObjectPath, Option<String>)> =
+            match block_on(self.logind.list_sessions_ex()) {
+                Ok(ex) => ex
+                    .into_iter()
+                    .filter(|s| s.uid == uid)
+                    .map(|s| (s.session_id, s.seat, s.path, Some(s.class)))
+                    .collect(),
+                Err(_) => self
+                    .list_sessions()?
+                    .into_iter()
+                    .filter(|s| s.uid == uid)
+                    .map(|s| (s.session_id, s.seat, s.path, None))
+                    .collect(),
+            };
+
+        let mut closing_match: Option<(String, String)> = None;
+        for (session_id, seat, path, known_class) in candidates {
+            let Ok(proxy) = block_on(
+                LogindSessionProxy::builder(&self.conn)
+                    .path(path)
+                    .cache_properties(CacheProperties::No)
+                    .build(),
+            ) else {
+                continue;
+            };
+            let class = match known_class {
+                Some(c) => c,
+                None => block_on(proxy.class()).unwrap_or_default(),
+            };
+            if class != "user" {
                 continue;
             }
-            if let Ok(v) = self.session_vtnr(&s.session_id)
+            if let Ok(v) = block_on(proxy.vtnr())
                 && v == vtnr
             {
-                return Ok(Some((s.session_id, s.seat)));
+                let state = block_on(proxy.state()).unwrap_or_default();
+                if state != "closing" {
+                    return Ok(Some((session_id, seat)));
+                }
+                if closing_match.is_none() {
+                    closing_match = Some((session_id, seat));
+                }
             }
         }
-        Ok(None)
+        Ok(closing_match)
     }
 }
 

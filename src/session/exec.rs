@@ -10,12 +10,13 @@
 
 use crate::comp::CompGlobals;
 use crate::error::{Error, Result};
+use crate::filter;
 use crate::session::{state, wait};
 use crate::sysd::dbus::SessionBus;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::process::CommandExt;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Spawn the readiness watcher, then exec the compositor (replacing this
 /// process).
@@ -30,8 +31,9 @@ pub fn aux_exec(comp: &CompGlobals) -> Result<()> {
 }
 
 /// The readiness watcher (`aux readiness <id>`): snapshot the activation env,
-/// wait for the expected vars, sync the delta, then `exec systemd-notify` to
-/// declare readiness. Returns only on error.
+/// wait for the expected vars (stopping early if the compositor unit is no
+/// longer activating and has exited), sync any delta to classic `dbus-daemon`
+/// only, and `exec systemd-notify` only if the unit is still activating.
 pub fn readiness_watch(comp: &CompGlobals) -> Result<()> {
     let bus = SessionBus::connect()?;
     let env_pre = bus.systemd_vars()?;
@@ -50,10 +52,12 @@ pub fn readiness_watch(comp: &CompGlobals) -> Result<()> {
             .split_whitespace()
             .map(String::from),
     );
-    wait::waitenv(&bus, &vars, timeout)?;
+    if !wait_for_vars_or_exit(&bus, &unit, &vars, timeout)? {
+        return Ok(());
+    }
     std::thread::sleep(wait::settle_time());
 
-    // sync env delta to the activation environment + cleanup list
+    // sync env delta to classic dbus-daemon (no-op under dbus-broker) + cleanup list
     let env_post = bus.systemd_vars()?;
     let mut delta: BTreeMap<String, String> = BTreeMap::new();
     for (k, v) in &env_post {
@@ -62,30 +66,74 @@ pub fn readiness_watch(comp: &CompGlobals) -> Result<()> {
         }
     }
     if !delta.is_empty() {
-        // Record the cleanup obligation *before* exporting: if recording
-        // failed after the export instead, the variable would be live with
-        // no cleanup entry pointing at it — a real leak. Recording first and
-        // then failing to export just leaves a harmless entry for a variable
-        // that was never actually set (cleanup-env only unsets names it also
-        // finds in the current activation environment).
+        // Record the cleanup obligation *before* syncing: if recording failed
+        // after syncing instead, the variable would be live with no cleanup
+        // entry pointing at it.
         state::append_cleanup(delta.keys().cloned())?;
-        bus.set_systemd_vars(&delta)?;
+        bus.sync_dbus_vars(&delta)?;
     }
 
-    // declare readiness if still activating; else narrow access if wide open
-    let activating = bus.list_units_by_patterns(&["activating"], &["wayland-wm@*.service"])?;
+    // Only declare readiness if the unit is still activating. If the compositor
+    // (or `wsmr finalize`) already activated the unit, exit cleanly instead of
+    // firing `systemd-notify` from a non-main child PID.
+    let activating = bus.list_units_by_patterns(&["activating"], &[unit.as_str()])?;
     if !activating.is_empty() {
         return Err(exec_systemd_notify(&["READY=1", "NOTIFYACCESS=exec"]));
     }
-    if bus.active_wm_unit()?.is_some()
-        && bus
-            .service_notify_access(&unit)
-            .map(|s| s == "all")
-            .unwrap_or(false)
-    {
-        return Err(exec_systemd_notify(&["NOTIFYACCESS=exec"]));
-    }
     Ok(())
+}
+
+/// Wait until all expected vars appear in the activation env, returning `false`
+/// (clean exit) if `unit` already stopped/failed before readiness.
+fn wait_for_vars_or_exit(
+    bus: &SessionBus,
+    unit: &str,
+    varnames: &[String],
+    timeout: Duration,
+) -> Result<bool> {
+    let expected: BTreeSet<String> = varnames
+        .iter()
+        .filter(|n| filter::keep_name(n))
+        .cloned()
+        .collect();
+    let start = Instant::now();
+    loop {
+        let have = bus.systemd_var_names()?;
+        if expected.is_subset(&have) {
+            return Ok(true);
+        }
+        let unit_state = bus
+            .list_units_by_patterns(&[], &[unit])
+            .ok()
+            .and_then(|u| u.into_iter().next().map(|info| info.active_state));
+        if matches!(
+            unit_state.as_deref(),
+            Some("inactive" | "deactivating" | "failed")
+        ) {
+            return Ok(false);
+        }
+        let elapsed = start.elapsed();
+        if elapsed >= timeout {
+            // If the unit already transitioned to active via sd_notify/finalize,
+            // don't emit a bogus timeout error from the detached watcher.
+            if unit_state.as_deref() == Some("active") {
+                return Ok(false);
+            }
+            let missing: Vec<&str> = expected.difference(&have).map(String::as_str).collect();
+            return Err(Error::Resolve(format!(
+                "timed out waiting for activation-env variables: {}",
+                missing.join(", ")
+            )));
+        }
+        let step = if elapsed < Duration::from_secs(2) {
+            Duration::from_millis(20)
+        } else if elapsed < Duration::from_secs(10) {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_millis(250)
+        };
+        std::thread::sleep(step.min(timeout.saturating_sub(elapsed)));
+    }
 }
 
 fn exec_compositor(cmdline: &[String]) -> Result<()> {

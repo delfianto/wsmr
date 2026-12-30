@@ -29,10 +29,7 @@ pub fn compute_changes(
     env_pre: &BTreeMap<String, String>,
     env_post: &BTreeMap<String, String>,
 ) -> EnvChanges {
-    let never_export = varnames::never_export();
-    let always_unset = varnames::always_unset();
-    let always_export = varnames::always_export();
-    let never_cleanup = varnames::never_cleanup();
+    let policy = varnames::VarPolicy::from_env_map(env_post);
 
     // set = entries in post whose (key, value) differ from pre (new or changed)
     let mut set: BTreeMap<String, String> = BTreeMap::new();
@@ -43,18 +40,18 @@ pub fn compute_changes(
     }
 
     // force-export always_export vars present in post (unless excluded)
-    for &var in &always_export {
-        if !never_export.contains(var)
-            && !always_unset.contains(var)
+    for var in &policy.always_export {
+        if !policy.never_export.contains(var)
+            && !policy.always_unset.contains(var)
             && let Some(v) = env_post.get(var)
         {
-            set.insert(var.to_string(), v.clone());
+            set.insert(var.clone(), v.clone());
         }
     }
 
     // never export these
-    for var in never_export.iter().chain(always_unset.iter()) {
-        set.remove(*var);
+    for var in policy.never_export.iter().chain(policy.always_unset.iter()) {
+        set.remove(var);
     }
 
     // unset = ((pre.keys − post.keys) ∪ always_unset) ∩ pre.keys
@@ -64,16 +61,16 @@ pub fn compute_changes(
             unset.insert(k.clone());
         }
     }
-    for &var in &always_unset {
+    for var in &policy.always_unset {
         if env_pre.contains_key(var) {
-            unset.insert(var.to_string());
+            unset.insert(var.clone());
         }
     }
 
     // cleanup = set.keys − never_cleanup
     let cleanup: BTreeSet<String> = set
         .keys()
-        .filter(|k| !never_cleanup.contains(k.as_str()))
+        .filter(|k| !policy.never_cleanup.contains(*k))
         .cloned()
         .collect();
 
